@@ -1,0 +1,271 @@
+/* The output of the C preprocessor: tokens, and the macros it defines. */
+import std;
+import text;
+
+export typedef enum { END, NAME, NUMBER, STRING, CHAR, SIGN, PACK } Kind;
+
+export typedef struct
+{
+    const char *path;
+    bool is_wanted;            /* its functions are to be declared */
+} File;
+
+export typedef struct
+{
+    Kind kind;
+    const char *text;
+    const File *file;
+    int line;
+} Token;
+
+export typedef struct
+{
+    const char *name;
+    const File *file;
+    bool has_parameters, is_empty, is_gone;
+} Macro;
+
+export typedef struct
+{
+    Token *tokens;
+    int count;
+    Macro **macros;
+    int macro_count;
+    Table by_name;
+    Table files;
+} Source;
+
+/* What decides whether a file is wanted. */
+export typedef struct
+{
+    const char **with;           /* --with */
+    int with_count;
+    const char **headers;        /* as they were given */
+    int header_count;
+} Choice;
+
+bool ends_with(const char *s, const char *end)
+{
+    size_t n = strlen(s), k = strlen(end);
+
+    return n >= k && strcmp(s + n - k, end) == 0
+        && (n == k || s[n - k - 1] == '/' || *end == '/');
+}
+
+/* A file of the headers' own: itself, or in the directory of one of them,
+ * unless that is one that all libraries share, like /usr/include. */
+typedef struct Own Own;
+struct Own
+{
+    const char *directory;              /* with the last '/' */
+    bool in_system;
+    Own *next;
+};
+
+File *file_of(Source *s, const Choice *choice, Own **own, const char *path,
+           bool is_system, bool is_main)
+{
+    File *f = find(&s->files, path);
+
+    if (!f)
+    {
+        f = need(sizeof(File));
+        f->path = path;
+        put(&s->files, path, f);
+        for (int i = 0; i < choice->with_count; i++)
+            f->is_wanted |= ends_with(path, choice->with[i]);
+        for (Own *o = *own; o; o = o->next)
+            if (o->in_system == is_system
+                && strncmp(path, o->directory, strlen(o->directory)) == 0)
+                f->is_wanted = true;
+    }
+    if (is_main && !f->is_wanted)
+    {
+        const char *slash = strrchr(path, '/');
+        bool shared = is_system;
+
+        f->is_wanted = true;
+        for (int i = 0; i < choice->header_count; i++)
+            if (ends_with(path, choice->headers[i])
+                && strchr(choice->headers[i], '/')
+                && choice->headers[i][0] != '/')
+                shared = false;
+        if (!shared)
+        {
+            Own *o = need(sizeof(Own));
+
+            *o = (Own){ slash ? new_string(path[..slash - path + 1]) : "",
+                        is_system, *own };
+            *own = o;
+        }
+    }
+    return f;
+}
+
+void define(Source *s, const char *p, const File *file)
+{
+    const char *start = p;
+    Macro *m;
+
+    while (isalnum(*p) || *p == '_' || *p == '$')
+        p++;
+    m = need(sizeof(Macro));
+    m->name = new_string(start[..p - start]);
+    m->file = file;
+    m->has_parameters = *p == '(';
+    while (*p == ' ')
+        p++;
+    m->is_empty = *p == '\n' || !*p;
+    undefine(s, m->name);
+    put(&s->by_name, m->name, m);
+    s->macros = grow(s->macros, s->macro_count, sizeof *s->macros);
+    s->macros[s->macro_count++] = m;
+}
+
+void undefine(Source *s, const char *name)
+{
+    Macro *m = find(&s->by_name, name);
+
+    if (m)
+        m->is_gone = true;
+}
+
+const char *end_of_literal(const char *p)
+{
+    char quote = *p++;
+
+    while (*p && *p != quote && *p != '\n')
+        p += *p == '\\' && p[1] ? 2 : 1;
+    return *p == quote ? p + 1 : p;
+}
+
+const char *const SIGNS[] = {
+    "...", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "->", "::"
+};
+
+const char *end_of_sign(const char *p)
+{
+    for (int i = 0; i < (int)len(SIGNS); i++)
+        if (strncmp(p, SIGNS[i], strlen(SIGNS[i])) == 0)
+            return p + strlen(SIGNS[i]);
+    return p + 1;
+}
+
+/* `# 12 "file" 1 3` or `#define` or `#pragma pack(1)` */
+void directive(Source *s, const Choice *choice, Own **own, const char *p,
+             File **file, int *line)
+{
+    const char *end;
+    char *after;
+    bool in, system = false;
+    char flags[20] = "";
+
+    p++;
+    while (*p == ' ')
+        p++;
+    if (strncmp(p, "define ", 7) == 0)
+    {
+        define(s, p + 7, *file);
+    }
+    else if (strncmp(p, "undef ", 6) == 0)
+    {
+        for (end = p += 6; isalnum(*end) || *end == '_'; end++) {}
+        undefine(s, new_string(p[..end - p]));
+    }
+    else if (strncmp(p, "pragma pack", 11) == 0)
+    {
+        for (end = p + 11; *end && *end != '\n'; end++) {}
+        add_token(s, PACK, p + 11, end, *file, *line);
+    }
+    else if (isdigit(*p))
+    {
+        *line = (int)strtol(p, &after, 10) - 1;
+        p = after + 1;
+        if (*p != '"')
+            return;
+        end = end_of_literal(p);
+        const char *path = new_string(p[1..end - p - 1]);
+        sscanf(end, "%19[0-9 ]", flags);
+        in = strchr(flags, '1') != NULL;
+        system = strchr(flags, '3') != NULL;
+        *file = file_of(s, choice, own, path, system, in && *file
+                        && strcmp((*file)->path, "<command-line>") == 0
+                        && !ends_with(path, "stdc-predef.h"));
+    }
+}
+
+void add_token(Source *s, Kind kind, const char *p, const char *end,
+             const File *file, int line)
+{
+    s->tokens = grow(s->tokens, s->count, sizeof(Token));
+    s->tokens[s->count++] = (Token){ kind, new_string(p[..end - p]), file,
+                                     line };
+}
+
+export Source *read_source(const char *p, const Choice *choice)
+{
+    Source *s = need(sizeof(Source));
+    Own *own = NULL;
+    File *file = NULL;
+    const char *end;
+    int line = 0;
+    bool fresh = true;                /* at the beginning of a line */
+
+    while (*p)
+    {
+        if (*p == '\n')
+        {
+            p++;
+            line++;
+            fresh = true;
+        }
+        else if (isspace(*p))
+        {
+            p++;
+        }
+        else if (*p == '#' && fresh)
+        {
+            directive(s, choice, &own, p, &file, &line);
+            while (*p && *p != '\n')
+                p++;
+        }
+        else
+        {
+            Kind kind = SIGN;
+
+            fresh = false;
+            if (isalpha(*p) || *p == '_' || *p == '$' || *p >= 128)
+            {
+                kind = NAME;
+                for (end = p; isalnum(*end) || *end == '_' || *end == '$'
+                     || *end >= 128; end++) {}
+                if (*end == '"' || *end == '\'')
+                {
+                    kind = *end == '"' ? STRING : CHAR;
+                    end = end_of_literal(end);
+                }
+            }
+            else if (isdigit(*p) || (*p == '.' && isdigit(p[1])))
+            {
+                kind = NUMBER;
+                for (end = p + 1; isalnum(*end) || *end == '.' || *end == '_'
+                     || ((*end == '+' || *end == '-')
+                         && strchr(p[1] == 'x' || p[1] == 'X' ? "pP" : "eE",
+                                   end[-1])); end++) {}
+            }
+            else if (*p == '"' || *p == '\'')
+            {
+                kind = *p == '"' ? STRING : CHAR;
+                end = end_of_literal(p);
+            }
+            else
+            {
+                end = end_of_sign(p);
+            }
+            add_token(s, kind, p, end, file, line);
+            p = end;
+        }
+    }
+    add_token(s, END, p, p, file, line);
+    return s;
+}

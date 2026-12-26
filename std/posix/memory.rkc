@@ -1,0 +1,62 @@
+/* std::posix::memory - memory straight from the system, files in memory, and
+ * looking for bytes in a block */
+import std;
+import std::runtime::sys;
+import std::runtime::search::find_block;
+
+export const int PROT_NONE = 0, PROT_READ = 1, PROT_WRITE = 2, PROT_EXEC = 4;
+export const int MAP_SHARED = 1, MAP_PRIVATE = 2, MAP_FIXED = 16,
+    MAP_ANONYMOUS = 32, MAP_ANON = 32, MAP_NORESERVE = 0x4000,
+    MAP_STACK = 0x20000;
+export const int MS_ASYNC = 1, MS_INVALIDATE = 2, MS_SYNC = 4;
+export void *const MAP_FAILED = (void *)-1;
+
+/* n bytes of the file fd, from offset `off` on, or of zeros with
+ * MAP_ANONYMOUS and an fd of -1.  Returns MAP_FAILED if that fails. */
+export extern nodiscard void *mmap(void *at, size_t n, int prot, int flags, int fd,
+                      long off)
+{
+    return (void *)sysret(sys6(SYS_MMAP, (long)at, (long)n, prot, flags, fd,
+                               off));
+}
+
+export extern int munmap(void *p, size_t n)
+{
+    return (int)sysret(sys2(SYS_MUNMAP, (long)p, (long)n));
+}
+
+export extern int mprotect(void *p, size_t n, int prot)
+{
+    return (int)sysret(sys3(SYS_MPROTECT, (long)p, (long)n, prot));
+}
+
+/* Write changes in a shared mapping back to its file. */
+export extern int msync(void *p, size_t n, int flags)
+{
+    return (int)sysret(sys3(SYS_MSYNC, (long)p, (long)n, flags));
+}
+
+/* n bytes of the heap at a multiple of `align`, which is a power of 2 and
+ * not less than 8.  Returns 0 or an error, and leaves errno alone. */
+export extern nodiscard int posix_memalign(void **to, size_t align,
+                                          size_t n)
+{
+    int before = errno;
+    void *p;
+
+    if (align < sizeof(void *) || align & (align - 1))
+        return EINVAL;
+    p = aligned_alloc(align, n);
+    errno = before;
+    if (!p)
+        return ENOMEM;
+    *to = p;
+    return 0;
+}
+
+/* The first place in the n bytes at s where the m bytes at t are. */
+export extern void *memmem(const void *s, size_t n, const void *t,
+                        size_t m)
+{
+    return find_block(s, n, t, m);
+}

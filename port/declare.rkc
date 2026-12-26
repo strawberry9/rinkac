@@ -1,0 +1,377 @@
+/* C's declarations: what is before the names, and what is around them. */
+import std;
+import names;
+import source;
+import macros;
+
+/* what __attribute__ says that matters */
+export typedef struct
+{
+    bool never_returns, packed, is_needed;
+    const char *cleanup;         /* the function, or NULL */
+    int aligned;               /* where the '(' of its value is, or 0 */
+    int vector;                /* where the '(' of vector_size is, or 0 */
+} Given;
+
+export typedef struct
+{
+    Given given;
+    bool found;                /* there is a type */
+    bool is_extern, is_static, is_typedef, is_thread;
+    bool is_const, is_volatile;
+    const char *type;            /* a basic one or a name, or NULL */
+    bool is_basic;             /* the type is in RinkaC's words */
+    int record;                /* where struct, union or enum is, -1 */
+    const char *tag;             /* or NULL */
+    int body;                  /* where its '{' is, or -1 */
+    int end;
+} Specs;
+
+/* `*`, `(...)` and `[...]`, from the name outward */
+export typedef struct
+{
+    char kind;                   /* '*', '(' or '[' */
+    bool is_const, is_volatile, is_restrict;
+    int from, to;              /* what is inside */
+} Part;
+
+export const int MAX_PARTS = 24;
+
+export typedef struct
+{
+    Part parts[MAX_PARTS];
+    int count;
+    Given given;
+    int name;                  /* or -1 */
+    int end;
+} Declarator;
+
+export const Token *t;                /* those of the unit that is read */
+
+export void select(const Unit *u)
+{
+    t = u->tokens;
+}
+
+export bool at(int i, const char *text)
+{
+    return is(&t[i], text);
+}
+
+/* Behind the bracket that closes what opens at i. */
+export int close(int i)
+{
+    int level = 0;
+
+    for (; t[i].kind != END; i++)
+    {
+        if (t[i].kind != SIGN || t[i].text[1])
+            continue;
+        switch (t[i].text[0])
+        {
+        case '(':
+        case '[':
+        case '{':
+            level++;
+            break;
+        case ')':
+        case ']':
+        case '}':
+            if (--level == 0)
+                return i + 1;
+            break;
+        default: break;
+        }
+    }
+    return i;
+}
+
+/* The next `,` or `;` that is not in brackets. */
+export int end_of_part(int i)
+{
+    while (t[i].kind != END)
+        switch (t[i].kind == SIGN && !t[i].text[1] ? t[i].text[0] : (char)0)
+        {
+        case ',':
+        case ';':
+        case ')':
+        case '}': return i;
+        case '(':
+        case '[':
+        case '{':
+            i = close(i);
+            break;
+        default: i++;
+        }
+    return i;
+}
+
+bool is_storage(int i)
+{
+    return at(i, "extern") || at(i, "static") || at(i, "typedef")
+        || at(i, "register") || at(i, "auto") || at(i, "inline")
+        || at(i, "__inline") || at(i, "__inline__") || at(i, "_Noreturn")
+        || at(i, "_Thread_local") || at(i, "__thread")
+        || at(i, "__extension__");
+}
+
+export bool is_qualifier(int i)
+{
+    return at(i, "const") || at(i, "volatile") || at(i, "__const")
+        || at(i, "__volatile__") || at(i, "restrict") || at(i, "__restrict")
+        || at(i, "__restrict__");
+}
+
+export bool is_record(int i)
+{
+    return at(i, "struct") || at(i, "union") || at(i, "enum");
+}
+
+export bool is_type_name(const Token *x)
+{
+    return x->kind == NAME
+        && (is_std_type(x->text) || map_find(&typedefs, string_slice(x->text)));
+}
+
+/* Can a declaration or the name of a type begin here? */
+export bool starts(int i)
+{
+    if (t[i].kind != NAME)
+        return false;
+    if (is_storage(i) || is_qualifier(i) || is_record(i) || is_basic(&t[i])
+        || at(i, "void") || at(i, "_Bool") || at(i, "_Alignas")
+        || at(i, "__attribute__"))
+        return true;
+    return is_type_name(&t[i])
+        && (t[i + 1].kind == NAME || at(i + 1, "*") || at(i + 1, "(")
+            || at(i + 1, ")") || at(i + 1, ","));
+}
+
+/* Attributes that change nothing in what a program does. */
+bool is_harmless(const char *name)
+{
+    const char *const NAMES[] = {
+        "noinline", "always_inline", "unused", "used", "cold", "hot", "format",
+        "nonnull", "pure", "const", "malloc", "visibility", "deprecated",
+        "artificial", "gnu_inline", "returns_nonnull", "alloc_size",
+        "sentinel", "nothrow", "leaf", "flatten", "fallthrough", "may_alias",
+        "no_sanitize", "no_sanitize_address", "format_arg", "warning",
+        "error", "externally_visible", "optimize", "target", "tls_model",
+        "assume_aligned", "alloc_align", "no_instrument_function"
+    };
+
+    for (int i = 0; i < len(NAMES); i++)
+        if (strcmp(NAMES[i], name) == 0)
+            return true;
+    return false;
+}
+
+void read_attribute(int i, Given *g)
+{
+    const char *name = t[i].text, *what;
+    size_t n = strlen(name);
+
+    if (n > 4 && slice_starts(string_slice(name), "__")
+        && slice_ends(string_slice(name), "__"))
+        name = copy(name[2..n - 2]);
+    if (strcmp(name, "noreturn") == 0)
+        g->never_returns = true;
+    else if (strcmp(name, "packed") == 0)
+        g->packed = true;
+    else if (strcmp(name, "warn_unused_result") == 0)
+        g->is_needed = true;
+    else if (strcmp(name, "cleanup") == 0 && t[i + 2].kind == NAME)
+        g->cleanup = t[i + 2].text;
+    else if (strcmp(name, "aligned") == 0 && at(i + 1, "("))
+        g->aligned = i + 1;
+    else if (strcmp(name, "vector_size") == 0 && at(i + 1, "("))
+        g->vector = i + 1;
+    else if (!is_harmless(name) && second)
+    {
+        what = joined(joined("the attribute '", name), "' is left out");
+        report(t[i].file->path, t[i].line, string_slice(what), what);
+    }
+}
+
+/* __attribute__((...)) and the like: their end */
+int attributes(int i, Given *g)
+{
+    while (at(i, "__attribute__") || at(i, "__asm__") || at(i, "asm")
+           || at(i, "_Alignas"))
+    {
+        int end = close(i + 1);
+
+        if (at(i, "_Alignas"))
+            g->aligned = i + 1;
+        else if (at(i, "__attribute__") && at(i + 2, "("))
+            for (int k = i + 3; k < end - 2; k++)
+            {
+                if (t[k].kind == NAME)
+                    read_attribute(k, g);
+                k = end_of_part(k);
+            }
+        i = end;
+    }
+    return i;
+}
+
+/* What stands before the declarators.  With `sure`, an unknown name is a
+ * type if a name or a `*` follows. */
+export Specs read_specs(int i, bool sure)
+{
+    Specs s = { .record = -1, .body = -1 };
+
+    for (;;)
+    {
+        i = attributes(i, &s.given);
+        if (is_storage(i))
+        {
+            s.is_extern |= at(i, "extern");
+            s.is_static |= at(i, "static");
+            s.is_typedef |= at(i, "typedef");
+            s.given.never_returns |= at(i, "_Noreturn");
+            s.is_thread |= at(i, "_Thread_local") || at(i, "__thread");
+            i++;
+        }
+        else if (is_qualifier(i))
+        {
+            s.is_const |= at(i, "const") || at(i, "__const");
+            s.is_volatile |= at(i, "volatile") || at(i, "__volatile__");
+            i++;
+        }
+        else if (s.found)
+            break;
+        else if (is_basic(&t[i]))
+        {
+            int consts = 0, volatiles = 0;
+
+            s.type = read_basic(t, &i, &consts, &volatiles);
+            s.is_basic = true;
+            s.is_const |= consts;
+            s.is_volatile |= volatiles;
+            s.found = true;
+        }
+        else if (is_record(i))
+        {
+            s.record = i;
+            i = attributes(i + 1, &s.given);
+            if (t[i].kind == NAME)
+                s.tag = t[i++].text;
+            if (at(i, "{"))
+            {
+                s.body = i;
+                i = attributes(close(i), &s.given);
+            }
+            s.found = true;
+        }
+        else if (at(i, "void") || at(i, "_Bool")
+                 || (t[i].kind == NAME
+                     && (starts(i) || (is_type_name(&t[i])
+                                       && (at(i + 1, ";") || at(i + 1, ":")
+                                           || at(i + 1, "[")
+                                           || t[i + 1].kind == END))
+                         || (sure && (at(i + 1, "*")
+                                      || (t[i + 1].kind == NAME
+                                          && !at(i + 1, "sizeof")))))))
+        {
+            s.type = t[i++].text;
+            s.found = true;
+        }
+        else
+            break;
+    }
+    s.end = i;
+    return s;
+}
+
+void add_part(Declarator *d, Part p)
+{
+    if (d->count == MAX_PARTS)
+        give_up(t[0].file, t[0].line, "a declarator with too many parts");
+    d->parts[d->count++] = p;
+}
+
+/* A declarator, with a name or without. */
+export Declarator read_declarator(int i)
+{
+    Declarator d = { .name = -1 };
+    Part stars[8];
+    int star_count = 0;
+
+    i = attributes(i, &d.given);
+    while (at(i, "*") && star_count < len(stars))
+    {
+        Part p = { .kind = '*' };
+
+        for (i++; is_qualifier(i); i++)
+        {
+            p.is_const |= at(i, "const") || at(i, "__const");
+            p.is_volatile |= at(i, "volatile") || at(i, "__volatile__");
+            p.is_restrict |= strstr(t[i].text, "restrict") != NULL;
+        }
+        stars[star_count++] = p;
+    }
+    i = attributes(i, &d.given);
+    if (at(i, "(") && (at(i + 1, "*") || at(i + 1, "(")
+                       || (t[i + 1].kind == NAME && !starts(i + 1))))
+    {
+        Given given = d.given;
+
+        d = read_declarator(i + 1);
+        d.given = given;
+        i = d.end + at(d.end, ")");
+    }
+    else if (t[i].kind == NAME && !is_c_word(t[i].text))
+        d.name = i++;
+    while (at(i, "(") || at(i, "["))
+    {
+        int end = close(i);
+
+        add_part(&d, (Part){ .kind = t[i].text[0], .from = i + 1,
+                             .to = end - 1 });
+        i = end;
+    }
+    while (star_count > 0)
+        add_part(&d, stars[--star_count]);
+    d.end = attributes(i, &d.given);
+    return d;
+}
+
+export bool is_function(const Declarator *d)
+{
+    return d->count > 0 && d->parts[0].kind == '(';
+}
+
+/* The end of an item outside of functions that begins at i, and whether it
+ * is the definition of a function, whose body begins at *body. */
+export int end_of_item(int i, int *body)
+{
+    Specs s = read_specs(i, true);
+    Declarator d;
+
+    *body = -1;
+    i = s.end;
+    if (!at(i, ";"))
+    {
+        d = read_declarator(i);
+        i = d.end;
+        if (is_function(&d) && !s.is_typedef)
+        {
+            /* in the C of old, the types of the parameters are here */
+            int k = i;
+
+            while (t[k].kind == NAME)
+                while (t[k].kind != END && !at(k, "{") && t[k++].text[0] != ';')
+                {
+                }
+            if (at(k, "{"))
+            {
+                *body = k;
+                return close(k);
+            }
+        }
+    }
+    while (t[i].kind != END && !at(i, ";"))
+        i = at(i, "(") || at(i, "[") || at(i, "{") ? close(i) : i + 1;
+    return i + (t[i].kind != END);
+}

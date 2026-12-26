@@ -1,0 +1,172 @@
+/* The last touch after the layout: comments behind code are in one column, as
+ * they were before the names of types had other lengths, and what is gone
+ * leaves no gaps. */
+import std;
+
+typedef struct
+{
+    const char[] text;
+    size_t code;                       /* length without the comment */
+    bool has_comment;                 /* behind code, two spaces away */
+    bool goes_on;                     /* with the comment of the line before */
+} Line;
+
+/* Find out where the comment begins that ends the line, if there is one.
+ * *in_comment says whether one was open before, and is after. */
+Line read_line(const char[] s, bool *in_comment, bool *was_behind)
+{
+    Line l = { .text = s, .code = s.len, .goes_on = *in_comment && *was_behind };
+    size_t i = 0;
+    bool only = *in_comment;
+
+    while (i < s.len)
+    {
+        if (*in_comment)
+        {
+            ptrdiff_t end = slice_find(s[i..], "*/");
+
+            if (end < 0)
+                return l;
+            *in_comment = false;
+            i += (size_t)end + 2;
+        }
+        else if (s[i] == '"' || s[i] == '\'')
+        {
+            char quote = s[i++];
+
+            while (i < s.len && s[i] != quote)
+                i += s[i] == '\\' ? 2 : 1;
+            i++;
+        }
+        else if (slice_starts(s[i..], "/*") || slice_starts(s[i..], "//"))
+        {
+            size_t code = i;
+
+            while (code > 0 && s[code - 1] == ' ')
+                code--;
+            *in_comment = s[i + 1] == '*';
+            *was_behind = code > 0 && i >= code + 2 && !only;
+            if (s[i + 1] == '/' || slice_find(s[i + 2..], "*/") < 0
+                || slice_ends(s, "*/"))
+            {
+                l.has_comment = *was_behind;
+                l.code = code;
+            }
+            if (s[i + 1] == '/')
+                return l;
+            i += 2;
+        }
+        else
+            i++;
+    }
+    return l;
+}
+
+const char[] comment_of(const Line *l)
+{
+    return slice_trim(l->text[l->code..]);
+}
+
+const size_t WIDTH = 79;
+
+void write_group(Text *out, const Line *lines, size_t count)
+{
+    size_t column = 0, limit = WIDTH, old = 0, new = 0;
+
+    for (size_t i = 0; i < count; i++)
+        if (lines[i].has_comment)
+        {
+            size_t size = comment_of(&lines[i]).len;
+
+            if (lines[i].code + 2 > column)
+                column = lines[i].code + 2;
+            if (size < WIDTH && WIDTH - size < limit)
+                limit = WIDTH - size;
+        }
+    if (column > limit)
+        column = limit;
+    for (size_t i = 0; i < count; i++)
+    {
+        const Line *l = &lines[i];
+        const char[] rest = l->text;
+
+        if (l->has_comment)
+        {
+            rest = comment_of(l);
+            old = l->text.len - rest.len;
+            new = l->code + 2 > column ? l->code + 2 : column;
+            text_printf(out, "%v%*s%v", l->text[..l->code],
+                        (int)(new - l->code), "", rest);
+        }
+        else if (l->goes_on && rest.len)
+        {
+            size_t indent = rest.len - slice_trim(rest).len;
+
+            text_printf(out, "%*s%v", (int)(indent + new > old
+                                            ? indent + new - old : 0), "",
+                        rest[indent..]);
+        }
+        else
+            text_write(out, rest);
+        text_putc(out, '\n');
+    }
+}
+
+/* Write a block of lines without an empty one between them. */
+void write_block(Text *out, const Line *lines, size_t count)
+{
+    size_t start = 0;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        const char[] s = slice_trim(lines[i].text);
+
+        if (lines[i].goes_on || !(slice_equal(s, "{") || slice_starts(s, "}")))
+            continue;
+        write_group(out, lines + start, i + 1 - start);
+        start = i + 1;
+    }
+    write_group(out, lines + start, count - start);
+}
+
+/* The text with its comments in columns and its gaps closed. */
+export Text tidy(const char[] text)
+{
+    Text out = { NULL };
+    Line *lines = NULL;
+    size_t count = 0, empty = 0;
+    const char[] s;
+    bool in_comment = false, was_behind = false, opened = true;
+
+    while (next_line(&text, &s))
+    {
+        bool is_text = in_comment;
+        Line l;
+
+        while (s.len && isspace(s[s.len - 1]))
+            s = s[..s.len - 1];
+        if (!s.len && !is_text)
+        {
+            if (count)
+            {
+                const char[] last = slice_trim(lines[count - 1].text);
+
+                opened = slice_equal(last, "{");
+                write_block(&out, lines, count);
+            }
+            count = 0;
+            empty++;
+            continue;
+        }
+        l = read_line(s, &in_comment, &was_behind);
+        if (empty && !opened && !slice_starts(slice_trim(s), "}"))
+            text_puts(&out, empty == 2 ? "\n\n" : "\n");
+        empty = 0;
+        opened = false;
+        lines = grow(lines, count, sizeof lines[0]);
+        lines[count++] = l;
+    }
+    write_block(&out, lines, count);
+    free(lines);
+    return out;
+}

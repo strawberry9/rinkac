@@ -1,0 +1,9 @@
+/* std::rinka::atomics - the order of what threads see
+ *
+ * The compiler adds
+ *
+ *     atomic_fence()
+ *
+ * which makes all that is read and written before it happen before all that
+ * comes after it, as every thread sees it.  It is C's atomic_thread_fence of
+ * the only order there is here. */

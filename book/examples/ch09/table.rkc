@@ -1,0 +1,15 @@
+// A table with columns of text and of numbers.
+import std;
+
+int main(void)
+{
+    const char *const names[] = { "Mercury", "Venus", "Earth", "Mars" };
+    const double days[] = { 87.969, 224.701, 365.256, 686.98 };
+    const int moons[] = { 0, 0, 1, 2 };
+
+    printf("%-10s %10s %6s\n", "planet", "year/days", "moons");
+    for (int i = 0; i < len(names); i++)
+        printf("%-10s %10.1f %6d\n", names[i], days[i], moons[i]);
+    printf("%.3s. is short for %s\n", names[0], names[0]);
+    return 0;
+}

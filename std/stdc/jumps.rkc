@@ -1,0 +1,15 @@
+/* std::stdc::jumps - returning to an earlier point of the program
+ *
+ * glibc's layout: registers, a flag, and a 1024-bit signal mask. */
+export struct __jmp_buf
+{
+    long __saved[8];
+    int __has_mask;
+    unsigned long __mask[16];
+};
+
+export typedef struct __jmp_buf jmp_buf[1];
+
+/* asm/setjmp.s; as in C, call setjmp only as a condition or a statement */
+export extern int setjmp(jmp_buf env);
+export extern noreturn void longjmp(jmp_buf env, int val);

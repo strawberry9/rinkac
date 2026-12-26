@@ -1,0 +1,5 @@
+"42" is the number 42
+"-7" is the number -7
+"12abc" is not an int; atoi would have said 12
+"" is not an int; atoi would have said 0
+"99999999999" is not an int; atoi would have said 1215752191

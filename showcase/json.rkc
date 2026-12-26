@@ -1,0 +1,467 @@
+/* json - read JSON, and print it laid out, or the part of it that is asked for
+ *
+ *     json <FILE             lay it out
+ *     json FILE list.3.name  the name in the 4th element of the list
+ *
+ * Text as slices: what is read is never copied until it has to be, a part of
+ * it is taken by an index, and an end that is missing cannot be read past.
+ * The tree lives in an arena and is given back as a whole.  A number stays the
+ * text that it was, so that none is changed. */
+import std;
+
+typedef enum { NOTHING, TRUE, FALSE, NUMBER, TEXT, LIST, TABLE } Kind;
+
+typedef struct Value Value;
+struct Value
+{
+    Kind kind;
+    const char[] text;                  /* of a NUMBER or TEXT */
+    Value *first;                     /* of a LIST or TABLE */
+    Value *next;                      /* behind this one in such a one */
+    const char[] name;                  /* in a TABLE */
+};
+
+typedef struct
+{
+    const char[] all;
+    const char[] rest;                  /* of all: what is still to be read */
+    const char *problem;
+    int depth;
+    Arena store;
+} Reader;
+
+/* As deep as lists may be in each other: each takes from the stack. */
+const int DEEPEST = 1000;
+
+/* ------------------------------------------------------------------ reading */
+
+Value *wrong(Reader *r, const char *problem)
+{
+    r->problem = problem;
+    return NULL;
+}
+
+void skip_space(Reader *r)
+{
+    while (r->rest.len && slice_find(" \t\r\n", r->rest[..1]) >= 0)
+        r->rest = r->rest[1..];
+}
+
+/* Is this what comes next?  Then go behind it. */
+bool accept(Reader *r, const char[] what)
+{
+    skip_space(r);
+    if (!slice_starts(r->rest, what))
+        return false;
+    r->rest = r->rest[what.len..];
+    return true;
+}
+
+/* How many digits does it start with? */
+size_t digits(const char[] s)
+{
+    size_t n = 0;
+
+    while (n < s.len && isdigit(s[n]))
+        n++;
+    return n;
+}
+
+/* The length of the number that it starts with, 0 without one. */
+size_t number_length(const char[] s)
+{
+    size_t n = slice_starts(s, "-") ? 1 : 0;
+    size_t whole = digits(s[n..]);
+
+    if (whole == 0 || (whole > 1 && s[n] == '0'))
+        return 0;
+    n += whole;
+    if (slice_starts(s[n..], "."))
+    {
+        size_t behind = digits(s[n + 1..]);
+
+        if (behind == 0)
+            return 0;
+        n += 1 + behind;
+    }
+    if (n < s.len && (s[n] == 'e' || s[n] == 'E'))
+    {
+        size_t power;
+
+        n++;
+        if (n < s.len && (s[n] == '+' || s[n] == '-'))
+            n++;
+        power = digits(s[n..]);
+        if (power == 0)
+            return 0;
+        n += power;
+    }
+    return n;
+}
+
+/* The four digits of \uXXXX. */
+bool code(Reader *r, unsigned *c)
+{
+    unsigned long n;
+
+    if (r->rest.len < 4 || !parse_digits(r->rest[..4], 16, &n))
+        return false;
+    r->rest = r->rest[4..];
+    *c = (unsigned)n;
+    return true;
+}
+
+/* What stands behind a backslash. */
+bool escape(Reader *r, Text *t)
+{
+    const char *const NAMES = "\"\\/bfnrt", *const MEANT = "\"\\/\b\f\n\r\t";
+    const char *at;
+    unsigned c, low;
+
+    if (r->rest.len == 0 || r->rest[0] == 0)
+        return false;
+    at = strchr(NAMES, r->rest[0]);
+    if (at)
+        text_putc(t, MEANT[at - NAMES]);
+    else if (r->rest[0] != 'u')
+        return false;
+    r->rest = r->rest[1..];
+    if (at)
+        return true;
+    if (!code(r, &c))
+        return false;
+    /* a character above 0xffff is written as two halves */
+    if (c >= 0xd800 && c < 0xdc00 && slice_starts(r->rest, "\\u"))
+    {
+        r->rest = r->rest[2..];
+        if (!code(r, &low) || low < 0xdc00 || low > 0xdfff)
+            return false;
+        c = 0x10000 + ((c - 0xd800) << 10) + (low - 0xdc00);
+    }
+    text_put_utf8(t, c);
+    return true;
+}
+
+/* Read text, from behind its first ". */
+bool read_text(Reader *r, const char[] *s)
+{
+    Text t = { NULL };
+    size_t n = 0;
+
+    /* most text has nothing to replace: that is a part of what was read */
+    while (n < r->rest.len && r->rest[n] != '"' && r->rest[n] != '\\' && r->rest[n] >= ' ')
+        n++;
+    *s = r->rest[..n];
+    r->rest = r->rest[n..];
+    if (slice_starts(r->rest, "\""))
+    {
+        r->rest = r->rest[1..];
+        return true;
+    }
+
+    defer text_free(&t);
+    text_write(&t, *s);
+    while (r->rest.len && r->rest[0] >= ' ')
+    {
+        char c = r->rest[0];
+
+        r->rest = r->rest[1..];
+        if (c == '"')
+        {
+            *s = arena_copy(&r->store, text_slice(&t));
+            return true;
+        }
+        if (c != '\\')
+            text_putc(&t, c);
+        else if (!escape(r, &t))
+        {
+            wrong(r, "a backslash with nothing it could mean");
+            return false;
+        }
+    }
+    wrong(r, "text without its second \"");
+    return false;
+}
+
+/* Read the elements of a list or table, from behind its first bracket. */
+Value *read_elements(Reader *r, Value *v)
+{
+    const char[] end = "]";
+    Value **last = &v->first;
+
+    if (v->kind == TABLE)
+        end = "}";
+    if (accept(r, end))
+        return v;
+    do
+    {
+        const char[] name = "";
+        Value *element;
+
+        if (v->kind == TABLE)
+        {
+            if (!accept(r, "\""))
+                return wrong(r, "expected a name in \"\"");
+            if (!read_text(r, &name))
+                return NULL;
+            if (!accept(r, ":"))
+                return wrong(r, "expected ':' behind the name");
+        }
+        element = read_value(r);
+        if (!element)
+            return NULL;
+        element->name = name;
+        *last = element;
+        last = &element->next;
+    } while (accept(r, ","));
+    if (!accept(r, end))
+        return wrong(r, v->kind == TABLE ? "expected ',' or '}'" : "expected ',' or ']'");
+    return v;
+}
+
+/* NULL if there is no value, or a wrong one: then r->problem says why. */
+Value *read_value(Reader *r)
+{
+    Value *v = arena_alloc(&r->store, sizeof(Value));
+    size_t n;
+
+    if (accept(r, "null"))
+        v->kind = NOTHING;
+    else if (accept(r, "true"))
+        v->kind = TRUE;
+    else if (accept(r, "false"))
+        v->kind = FALSE;
+    else if (accept(r, "\""))
+    {
+        v->kind = TEXT;
+        if (!read_text(r, &v->text))
+            return NULL;
+    }
+    else if (accept(r, "[") || accept(r, "{"))
+    {
+        bool table = r->all[r->all.len - r->rest.len - 1] == '{';
+
+        v->kind = table ? TABLE : LIST;
+        if (r->depth == DEEPEST)
+            return wrong(r, "too many brackets in each other");
+        r->depth++;
+        v = read_elements(r, v);
+        r->depth--;
+    }
+    else
+    {
+        n = number_length(r->rest);
+        if (n == 0)
+            return wrong(r, "expected a value");
+        v->kind = NUMBER;
+        v->text = r->rest[..n];
+        r->rest = r->rest[n..];
+    }
+    return v;
+}
+
+/* Read all of it.  What the tree is made of is in r->store. */
+Value *read(Reader *r, const char[] s)
+{
+    Value *v;
+
+    r->all = r->rest = s;
+    if (!slice_is_utf8(s))
+        return wrong(r, "this is not UTF-8");
+    v = read_value(r);
+    if (!v)
+        return NULL;
+    skip_space(r);
+    if (r->rest.len)
+        return wrong(r, "expected nothing more");
+    return v;
+}
+
+/* Where did the reading stop?  In characters, not bytes. */
+void place(const Reader *r, size_t *line, size_t *column)
+{
+    const char[] before = r->all[..r->all.len - r->rest.len];
+    ptrdiff_t at;
+
+    *line = 1;
+    while ((at = slice_find(before, "\n")) >= 0)
+    {
+        before = before[at + 1..];
+        ++*line;
+    }
+    *column = slice_count_utf8(before) + 1;
+}
+
+/* ------------------------------------------------------- finding and writing */
+
+/* The value that names and numbers with points between them lead to. */
+const Value *find(const Value *v, const char[] path)
+{
+    const char[] part;
+
+    while (v && next_part(&path, ".", &part))
+    {
+        bool table = v->kind == TABLE;
+        unsigned long n = 0;
+
+        if (!table && !parse_ulong(part, &n))
+            return NULL;
+        v = v->first;
+        while (v && (table ? !slice_equal(v->name, part) : n-- > 0))
+            v = v->next;
+    }
+    return v;
+}
+
+void write_text(Text *out, const char[] s)
+{
+    text_putc(out, '"');
+    for (size_t i = 0; i < s.len; i++)
+    {
+        if (s[i] == '"' || s[i] == '\\')
+            text_putc(out, '\\');
+        if (s[i] == '\n')
+            text_puts(out, "\\n");
+        else if (s[i] < ' ')
+            text_printf(out, "\\u%04x", s[i]);
+        else
+            text_putc(out, s[i]);
+    }
+    text_putc(out, '"');
+}
+
+void write(Text *out, const Value *v, int depth)
+{
+    switch (v->kind)
+    {
+    case NOTHING:
+        text_puts(out, "null");
+        break;
+    case TRUE:
+        text_puts(out, "true");
+        break;
+    case FALSE:
+        text_puts(out, "false");
+        break;
+    case NUMBER:
+        text_write(out, v->text);
+        break;
+    case TEXT:
+        write_text(out, v->text);
+        break;
+    case LIST:
+    case TABLE:
+        text_putc(out, v->kind == LIST ? '[' : '{');
+        for (const Value *e = v->first; e; e = e->next)
+        {
+            text_printf(out, "\n%*s", (depth + 1) * 4, "");
+            if (v->kind == TABLE)
+            {
+                write_text(out, e->name);
+                text_puts(out, ": ");
+            }
+            write(out, e, depth + 1);
+            if (e->next)
+                text_putc(out, ',');
+        }
+        if (v->first)
+            text_printf(out, "\n%*s", depth * 4, "");
+        text_putc(out, v->kind == LIST ? ']' : '}');
+        break;
+    }
+}
+
+/* ------------------------------------------------------------------- program */
+
+int main(int argc, char **argv)
+{
+    const char *name = argc > 1 ? argv[1] : "standard input";
+    Text in = { NULL }, out = { NULL };
+    Reader r = { "" };
+    const Value *v;
+
+    defer text_free(&in);
+    defer text_free(&out);
+    defer arena_free(&r.store);
+    if (argc > 1 ? !read_file(name, &in) : !read_all(stdin, &in))
+    {
+        perror(name);
+        return 1;
+    }
+    v = read(&r, text_slice(&in));
+    if (!v)
+    {
+        size_t line, column;
+
+        place(&r, &line, &column);
+        fprintf(stderr, "%s:%lu:%lu: %s\n", name, line, column, r.problem);
+        return 1;
+    }
+    if (argc > 2)
+        v = find(v, string_slice(argv[2]));
+    if (!v)
+    {
+        fprintf(stderr, "%s: there is no '%s'\n", name, argv[2]);
+        return 1;
+    }
+    write(&out, v, 0);
+    text_putc(&out, '\n');
+    fwrite(out.bytes, 1, out.size, stdout);
+    return 0;
+}
+
+/* ------------------------------------------------------------------- testing */
+
+/* What becomes of this JSON: the value laid out, or where and what is wrong. */
+const char *outcome(const char[] s, Text *t)
+{
+    Reader r = { "" };
+    const Value *v = read(&r, s);
+    size_t line, column;
+
+    text_clear(t);
+    place(&r, &line, &column);
+    if (v)
+        write(t, v, 0);
+    else
+        text_printf(t, "%lu:%lu: %s", line, column, r.problem);
+    arena_free(&r.store);
+    return t->bytes;
+}
+
+unittest "values"
+{
+    Text t = { NULL };
+
+    defer text_free(&t);
+    assert(strcmp(outcome(" [ ] ", &t), "[]") == 0);
+    assert(strcmp(outcome("12345678901234567890.10e+5", &t), "12345678901234567890.10e+5") == 0);
+    assert(strcmp(outcome("\"\\u00e9\\ud83d\\ude00\\/\\n\"", &t), "\"é😀/\\n\"") == 0);
+    assert(strcmp(outcome("{\"a\":[1,true]}", &t),
+                  "{\n    \"a\": [\n        1,\n        true\n    ]\n}") == 0);
+}
+
+unittest "mistakes"
+{
+    Text t = { NULL };
+
+    defer text_free(&t);
+    assert(strcmp(outcome("", &t), "1:1: expected a value") == 0);
+    assert(strcmp(outcome("[1,\n 02]", &t), "2:2: expected a value") == 0);
+    assert(strcmp(outcome("[\"é\" 1]", &t), "1:6: expected ',' or ']'") == 0);
+    assert(strcmp(outcome("{1: 2}", &t), "1:2: expected a name in \"\"") == 0);
+    assert(strcmp(outcome("\"a\\x\"", &t), "1:4: a backslash with nothing it could mean") == 0);
+    assert(strcmp(outcome("\"a", &t), "1:3: text without its second \"") == 0);
+    assert(strcmp(outcome("null null", &t), "1:6: expected nothing more") == 0);
+    assert(strcmp(outcome("\"\xff\"", &t), "1:1: this is not UTF-8") == 0);
+}
+
+unittest "too deep"
+{
+    char many[3000];
+    Text t = { NULL };
+
+    defer text_free(&t);
+    memset(many, '[', sizeof many);
+    assert(strcmp(outcome(many, &t), "1:1002: too many brackets in each other") == 0);
+}

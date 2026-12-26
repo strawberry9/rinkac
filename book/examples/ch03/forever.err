@@ -1,0 +1,3 @@
+forever.rkc:7:5: error: this loop does not end once its condition is true: nothing in it changes 'count'
+    while (count < 5)
+    ^

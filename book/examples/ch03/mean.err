@@ -1,0 +1,3 @@
+mean.rkc:6:28: error: this divides integers, so there is no fraction in what becomes a 'double': write '(double)' before an operand, or before the division if that is meant
+    double average = total / count;
+                           ^

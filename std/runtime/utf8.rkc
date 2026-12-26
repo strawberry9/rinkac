@@ -1,0 +1,91 @@
+/* std::runtime::utf8 - characters and their bytes, for std::stdc::text::wide,
+ * the wide text of printf and scanf, and std::rinka::text::unicode */
+import std;
+
+/* Read the character at the front of s, which is not empty.  `size` becomes
+ * how many bytes it has; if they are not UTF-8, the result is false, and
+ * `size` how many of them could have been the beginning of a character, but
+ * at least 1. */
+export bool utf8_get(const char[] s, unsigned *c, size_t *size)
+{
+    char first = s[0], low = 0x80, high = 0xbf;
+    size_t n;
+    unsigned value;
+
+    *size = 1;
+    *c = first;
+    if (first < 0x80)
+        return true;
+    if (first < 0xc2 || first > 0xf4)
+        return false;
+    if (first < 0xe0)
+    {
+        n = 2;
+        value = first & 0x1f;
+    }
+    else if (first < 0xf0)
+    {
+        n = 3;
+        value = first & 0x0f;
+        if (first == 0xe0)
+            low = 0xa0;                 /* less has a shorter form */
+        else if (first == 0xed)
+            high = 0x9f;                /* the halves of UTF-16's pairs */
+    }
+    else
+    {
+        n = 4;
+        value = first & 0x07;
+        if (first == 0xf0)
+            low = 0x90;
+        else if (first == 0xf4)
+            high = 0x8f;                /* U+10FFFF is the last */
+    }
+    for (size_t i = 1; i < n; i++)
+    {
+        if (i >= s.len || s[i] < low || s[i] > high)
+        {
+            *size = i;
+            return false;
+        }
+        value = value << 6 | (s[i] & 0x3f);
+        low = 0x80;
+        high = 0xbf;
+    }
+    *size = n;
+    *c = value;
+    return true;
+}
+
+/* Write the bytes of c, at most 4, and return how many; 0 if there is no
+ * such character. */
+export size_t utf8_put(char *to, unsigned c)
+{
+    if (c < 0x80)
+    {
+        to[0] = (char)c;
+        return 1;
+    }
+    if (c < 0x800)
+    {
+        to[0] = (char)(0xc0 | c >> 6);
+        to[1] = (char)(0x80 | (c & 0x3f));
+        return 2;
+    }
+    if (c < 0x10000)
+    {
+        if (c >= 0xd800 && c < 0xe000)
+            return 0;
+        to[0] = (char)(0xe0 | c >> 12);
+        to[1] = (char)(0x80 | (c >> 6 & 0x3f));
+        to[2] = (char)(0x80 | (c & 0x3f));
+        return 3;
+    }
+    if (c > 0x10ffff)
+        return 0;
+    to[0] = (char)(0xf0 | c >> 18);
+    to[1] = (char)(0x80 | (c >> 12 & 0x3f));
+    to[2] = (char)(0x80 | (c >> 6 & 0x3f));
+    to[3] = (char)(0x80 | (c & 0x3f));
+    return 4;
+}

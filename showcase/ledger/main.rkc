@@ -1,0 +1,54 @@
+/* Ledger
+ *
+ * Shows: a program of several files without a header or a build script.  This
+ * file names its modules and where they are; the compiler gets only this one.
+ * An Amount is money and no number: only the functions of the module money
+ * take one.  An Account is made and changed only by the module bank, which
+ * exports its name and keeps its members, as a header in C does that says
+ * `struct Account;` alone.  bank keeps its journal in a module of its own and
+ * exports one function of it.  Both modules have unittest blocks beside the
+ * code:
+ *
+ *     rinkac --unittest --run ledger/main.rkc
+ */
+import std;
+import money;
+import bank;
+
+module money "money.rkc";
+module bank "bank.rkc";
+
+void attempt(const char *what, Result r)
+{
+    printf("%-28s %s\n", what, bank::text(r));
+}
+
+void main(void)
+{
+    Account *ada = bank::open("Ada");
+    Account *ben = bank::open("Ben");
+    char text[TEXT_SIZE];
+
+    attempt("Ada gets 100.00", deposit(ada, amount(100, 0)));
+    attempt("Ben gets 7.50", deposit(ben, amount(7, 50)));
+    attempt("Ada pays Ben 19.99", transfer(ada, ben, amount(19, 99)));
+    attempt("Ben pays Ada 500.00", transfer(ben, ada, amount(500, 0)));
+    attempt("Ada pays Ada 1.00", transfer(ada, ada, amount(1, 0)));
+    attempt("Ben pays Ada nothing", transfer(ben, ada, amount(0, 0)));
+
+    printf("\nThe journal\n");
+    bank::print_journal();
+
+    printf("\nThe accounts\n");
+    printf("  %-6s %10s\n", name(ada), money::format(balance(ada), text));
+    printf("  %-6s %10s\n", name(ben), money::format(balance(ben), text));
+    printf("  %-6s %10s\n", "total", money::format(bank::total(), text));
+    bank::close_all();
+
+    /* Not possible here, each for its own reason:
+     *
+     *     ada->balance = amount(1000000, 0);    bank keeps an Account's members
+     *     Account mine;                         and so its size
+     *     balance(ada) + 5                      an Amount is no number
+     *     bank::journal::record(...)            module is not exported */
+}

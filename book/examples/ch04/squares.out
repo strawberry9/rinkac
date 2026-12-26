@@ -1,0 +1,7 @@
+   n    n*n  n*n*n
+   1      1      1
+   2      4      8
+   3      9     27
+   4     16     64
+   5     25    125
+The even numbers up to 100 add up to 2550.

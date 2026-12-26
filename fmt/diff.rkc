@@ -1,0 +1,209 @@
+/* The difference of two texts, as `diff -u` shows it. */
+import std;
+
+const int CONTEXT = 3;
+const int LIMIT = 3000;               /* of changes, for the search */
+
+typedef struct { const char **lines; int count; } Text;
+typedef struct { char kind; int old, new; } Edit;       /* ' ', '-' or '+' */
+
+Edit *edits;
+int edit_count;
+
+Text split(const char *text)
+{
+    Text t = { NULL, 0 };
+    int n = 1;
+
+    for (const char *p = text; *p; p++)
+        n += *p == '\n';
+    t.lines = need((n + 1) * sizeof t.lines[0]);
+    while (*text)
+    {
+        t.lines[t.count++] = text;
+        text += strcspn(text, "\n");
+        text += *text == '\n';
+    }
+    t.lines[t.count] = text;
+    return t;
+}
+
+size_t size_of(const Text *t, int i)
+{
+    return t->lines[i + 1] - t->lines[i];
+}
+
+bool same(const Text *a, int i, const Text *b, int k)
+{
+    return size_of(a, i) == size_of(b, k)
+        && memcmp(a->lines[i], b->lines[k], size_of(a, i)) == 0;
+}
+
+void add(char kind, int old, int new)
+{
+    edits[edit_count++] = (Edit){ kind, old, new };
+}
+
+/* Find the edits between lines [low, x) of a and [low, y) of b, by E. Myers'
+ * algorithm: after d changes, reach[k] is the furthest line of a on the
+ * diagonal old - new == k. */
+void find_edits(const Text *a, const Text *b, int low, int x, int y)
+{
+    int n = x - low, m = y - low, d, k = 0;
+    int most = n + m < LIMIT ? n + m : LIMIT;
+    int *reach = need((2 * most + 3) * sizeof reach[0]);
+    int **past = need((most + 1) * sizeof past[0]);
+    int start = edit_count;
+    bool found = false;
+
+    memset(reach, 0, (2 * most + 3) * sizeof reach[0]);
+    reach += most + 1;
+    for (d = 0; d <= most; d++)
+    {
+        past[d] = need((2 * d + 1) * sizeof reach[0]);
+        for (k = -d; k <= d; k += 2)
+        {
+            int i = k == -d || (k != d && reach[k - 1] < reach[k + 1])
+                ? reach[k + 1] : reach[k - 1] + 1;
+
+            while (i < n && i - k < m && same(a, low + i, b, low + i - k))
+                i++;
+            reach[k] = i;
+            found |= i >= n && i - k >= m;
+            if (found)
+                break;
+        }
+        for (int j = -d; j <= d; j++)
+            past[d][j + d] = reach[j];
+        if (found)
+            break;
+    }
+    if (!found)                       /* too different: all of it */
+    {
+        for (int i = low; i < x; i++)
+            add('-', i, low);
+        for (int i = low; i < y; i++)
+            add('+', x, i);
+        d--;
+    }
+    else
+    {
+        /* back from the end, then turn the list around */
+        for (int back = d; x > low || y > low; back--)
+        {
+            int *before = back > 0 ? past[back - 1] + back - 1 : NULL;
+            int from = 0, diagonal = x - y;
+
+            if (before)
+            {
+                bool down = diagonal == -back
+                    || (diagonal != back
+                        && before[diagonal - 1] < before[diagonal + 1]);
+
+                k = down ? diagonal + 1 : diagonal - 1;
+                from = down ? before[k] : before[k] + 1;
+            }
+            while (x - low > from)
+                add(' ', --x, --y);
+            if (!before)
+                break;
+            if (k > diagonal)
+                add('+', x, --y);
+            else
+                add('-', --x, y);
+        }
+        for (int i = start, j = edit_count - 1; i < j; i++, j--)
+        {
+            Edit e = edits[i];
+
+            edits[i] = edits[j];
+            edits[j] = e;
+        }
+    }
+    for (; d >= 0; d--)
+        free(past[d]);
+    free(past);
+    free(reach - most - 1);
+}
+
+void print_line(char kind, const Text *t, int i)
+{
+    putchar(kind);
+    fwrite(t->lines[i], 1, size_of(t, i), stdout);
+    if (size_of(t, i) == 0 || t->lines[i + 1][-1] != '\n')
+        printf("\n\\ No newline at end of file\n");
+}
+
+void print_range(int first, int count)
+{
+    printf("%d", count ? first + 1 : first);
+    if (count != 1)
+        printf(",%d", count);
+}
+
+/* Print the edits from i to end, the last ones with context around them. */
+void print_hunk(const Text *a, const Text *b, int i, int end)
+{
+    int old = 0, new = 0;
+
+    for (int k = i; k < end; k++)
+    {
+        old += edits[k].kind != '+';
+        new += edits[k].kind != '-';
+    }
+    printf("@@ -");
+    print_range(edits[i].old, old);
+    printf(" +");
+    print_range(edits[i].new, new);
+    printf(" @@\n");
+    for (; i < end; i++)
+    {
+        if (edits[i].kind == '+')
+            print_line('+', b, edits[i].new);
+        else
+            print_line(edits[i].kind, a, edits[i].old);
+    }
+}
+
+/* Print what changes old into new. */
+export void print_diff(const char *name, const char *old, const char *new)
+{
+    Text a = split(old), b = split(new);
+    int low = 0, x = a.count, y = b.count;
+
+    edits = need((x + y + 1) * sizeof edits[0]);
+    edit_count = 0;
+    while (low < x && low < y && same(&a, low, &b, low))
+    {
+        add(' ', low, low);
+        low++;
+    }
+    while (x > low && y > low && same(&a, x - 1, &b, y - 1))
+    {
+        x--;
+        y--;
+    }
+    find_edits(&a, &b, low, x, y);
+    for (; x < a.count; x++, y++)
+        add(' ', x, y);
+    printf("--- %s\n+++ %s\n", name, name);
+    for (int i = 0; i < edit_count;)
+    {
+        int first, last;
+
+        while (i < edit_count && edits[i].kind == ' ')
+            i++;
+        if (i == edit_count)
+            break;
+        first = i > CONTEXT ? i - CONTEXT : 0;
+        for (last = i; i < edit_count && i - last <= 2 * CONTEXT; i++)
+            if (edits[i].kind != ' ')
+                last = i;
+        i = last + 1;
+        print_hunk(&a, &b, first, i + CONTEXT < edit_count ? i + CONTEXT
+                   : edit_count);
+    }
+    free(edits);
+    free(a.lines);
+    free(b.lines);
+}

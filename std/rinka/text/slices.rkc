@@ -1,0 +1,152 @@
+/* std::rinka::text::slices - text as a slice of bytes
+ *
+ * A part of a text is a slice that points into it, so taking text apart
+ * copies nothing and needs no zeros written into it.  What a function returns
+ * or stores here is good for as long as the text it was given. */
+import std;
+import std::runtime::search::find_block;
+
+/* The bytes of a string, without the zero that ends it. */
+export const char[] string_slice(const char *s)
+{
+    return s[0..strlen(s)];
+}
+
+/* A new string with these bytes, for what needs a zero at the end, such as
+ * fopen.  free gives it back. */
+export nodiscard char *new_string(const char[] s)
+{
+    char *copy = need(s.len + 1);
+
+    memcpy(copy, s.ptr, s.len);
+    return copy;
+}
+
+/* ---- comparing and finding ---- */
+
+/* Do the two have the same bytes? */
+export bool slice_equal(const char[] a, const char[] b)
+{
+    return a.len == b.len && memcmp(a.ptr, b.ptr, a.len) == 0;
+}
+
+/* Less than 0, 0 or more, as strcmp has it: which one comes first, by the
+ * first byte that differs, or else by the length. */
+export int slice_compare(const char[] a, const char[] b)
+{
+    int order = memcmp(a.ptr, b.ptr, a.len < b.len ? a.len : b.len);
+
+    return order ? order : (a.len > b.len) - (a.len < b.len);
+}
+
+/* Does s begin with these bytes? */
+export bool slice_starts(const char[] s, const char[] start)
+{
+    return s.len >= start.len && memcmp(s.ptr, start.ptr, start.len) == 0;
+}
+
+/* Does s end with them? */
+export bool slice_ends(const char[] s, const char[] end)
+{
+    return s.len >= end.len
+        && memcmp(s.ptr + s.len - end.len, end.ptr, end.len) == 0;
+}
+
+/* Where the bytes of `part` first are in s, or -1. */
+export ptrdiff_t slice_find(const char[] s, const char[] part)
+{
+    const char *at = find_block(s.ptr, s.len, part.ptr, part.len);
+
+    return at || part.len == 0 ? at - s.ptr : -1;
+}
+
+/* Where they last are, or -1. */
+export ptrdiff_t slice_find_last(const char[] s, const char[] part)
+{
+    if (part.len > s.len)
+        return -1;
+    for (size_t i = s.len - part.len + 1; i-- > 0;)
+        if (memcmp(s.ptr + i, part.ptr, part.len) == 0)
+            return (ptrdiff_t)i;
+    return -1;
+}
+
+/* ---- taking apart ---- */
+
+/* The text without the spaces, tabs and ends of lines around it. */
+export nodiscard const char[] slice_trim(const char[] s)
+{
+    while (s.len > 0 && isspace(s[0]))
+        s = s[1..];
+    while (s.len > 0 && isspace(s[s.len - 1]))
+        s = s[..s.len - 1];
+    return s;
+}
+
+/* These three take the next piece off the front of *rest.  They return false
+ * when there is none, and are made for a loop:
+ *
+ *     const char[] rest = text, line;
+ *
+ *     while (next_line(&rest, &line))
+ *         ...
+ *
+ * A line ends with "\n" or "\r\n", which is not part of it.  The last one may
+ * have no end. */
+export bool next_line(const char[] *rest, const char[] *line)
+{
+    const char[] s = *rest;
+    const char *end;
+    size_t n;
+
+    if (s.len == 0)
+        return false;
+    end = memchr(s.ptr, '\n', s.len);
+    n = end ? (size_t)(end - s.ptr) : s.len;
+    *rest = s[end ? n + 1 : n..];
+    if (end && n > 0 && s[n - 1] == '\r')
+        n--;
+    *line = s[..n];
+    return true;
+}
+
+/* A word is what stands between spaces, tabs and ends of lines. */
+export bool next_word(const char[] *rest, const char[] *word)
+{
+    const char[] s = *rest;
+    size_t start = 0, end;
+
+    while (start < s.len && isspace(s[start]))
+        start++;
+    for (end = start; end < s.len && !isspace(s[end]); end++) {}
+    *rest = s[end..];
+    if (end == start)
+        return false;
+    *word = s[start..end];
+    return true;
+}
+
+const char[] NOTHING = { NULL };
+
+/* A part is what stands between separators, and may be empty: "a,,b" has
+ * three, and "" has one.  After the last one, which has no separator behind
+ * it, rest->ptr is NULL. */
+export bool next_part(const char[] *rest, const char[] separator,
+                    const char[] *part)
+{
+    const char[] s = *rest;
+    ptrdiff_t at;
+
+    if (!s.ptr)
+        return false;
+    at = separator.len ? slice_find(s, separator) : -1;
+    if (at < 0)
+    {
+        *part = s;
+        *rest = NOTHING;
+        return true;
+    }
+    *part = s[..at];
+    *rest = s[at + separator.len..];
+    return true;
+}

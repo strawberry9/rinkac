@@ -1,0 +1,1247 @@
+/* std::stdc::memory - the heap and blocks of bytes */
+import std;
+import std::runtime::sys;
+import std::runtime::locks;
+
+export module blocks "memory/blocks.rkc";
+export import std::stdc::memory::blocks;
+
+/* The heap: a boundary-tag allocator with segregated free lists.
+ *
+ * A chunk starts with a head word: its size (a multiple of 16) plus flags.
+ * The pointer given out is just past the head.  A free chunk also holds
+ * list links and, in its last word, its size, so that the chunk after it
+ * can find its start; PREV_FREE in the next head says that word is valid.
+ * Every region ends with a zero-sized chunk that is never free.
+ *
+ * A small chunk that is freed waits first, as it is, in a list of the
+ * chunks of its size: most programs ask for that size again soon, and
+ * joining the chunk with its neighbors only to cut it off them again is
+ * work for nothing.  For its neighbors it is in use; the second word of
+ * the block is `waits`, which tells a second free what it is.  No more than
+ * WAIT_MOST bytes wait: a chunk that is freed when they do is freed for
+ * good at once.  So is one beside much free memory, which it would keep
+ * from being given back to the system.  All that wait are freed for good
+ * when the bins have nothing for a request, before the heap grows, and when
+ * they may be what keeps much free memory from the end of the pool.
+ *
+ * With more than one thread, each has such lists of its own, and takes
+ * from them and adds to them without a lock; of the bytes that may wait,
+ * each has the same share.  The chunks are then in several pools, each with
+ * bins, memory and a lock of its own.  A thread takes the pool that the
+ * fewest have, and has it for itself if there are not more threads than
+ * pools.  The head of a chunk says which pool it is of, and that is where
+ * it is freed, whichever thread does it.  A small chunk of another pool
+ * does not wait to be used again by the thread that frees it, which would
+ * keep it from those who have that pool: it waits with others like it, and
+ * when they are AWAY_MOST bytes, their pools get them in one go.  They
+ * arrive there without a lock, and wait once more: for a thread of that
+ * pool that has use for them, or until ARRIVE_MOST bytes have arrived.
+ *
+ * A large chunk is a mapping of its own.  In its head USED says that it
+ * was in use before: its bytes are not zeros. */
+
+enum { PREV_FREE = 1, FREE = 2, MAPPED = 4, USED = 8, FLAGS = 15 };
+enum { MIN_CHUNK = 32, NBINS = 256, SMALL = 1024, POOLS = 32 };
+const size_t POOL = 0xff00000000000000;  /* in a head: the number of the pool */
+const size_t SAME = POOL | PREV_FREE;    /* what a chunk keeps as it changes */
+const size_t WAIT_MOST = 8 * 1024 * 1024;
+const size_t AWAY_MOST = 64 * 1024;
+const size_t ARRIVE_MOST = 1024 * 1024;
+const size_t BIG = 256 * 1024;           /* gets its own mapping */
+const size_t GROW = 256 * 1024;
+const size_t MUCH = 8 * 1024 * 1024;     /* free at the end of a pool: the
+                                         * system gets it back, but for */
+const size_t LEFT = 1024 * 1024;
+const size_t RESERVED = 4096UL * 1024 * 1024;    /* addresses, for a pool */
+char *const NOWHERE = (char *)1;
+
+typedef struct Chunk Chunk;
+struct Chunk
+{
+    size_t head;
+    Chunk *next, *prev;
+};
+
+/* The memory of a pool grows at its end: that of the first at the break of
+ * the program, that of the others in addresses that they reserve.  If it
+ * cannot, the pool gets mappings from the system, wherever they are. */
+typedef struct
+{
+    /* what all threads look at, and seldom change */
+    alignas(64) const char *from, *to;  /* the memory that it has there: a
+                                       * block in it can be looked at, while
+                                       * a mapping can be gone when a block
+                                       * is freed a second time */
+    Chunk *arrived;                   /* small chunks that other threads
+                                       * freed: they add to this list, the
+                                       * threads of the pool take all of it;
+                                       * both without the lock */
+    size_t arrived_bytes;              /* more or less */
+    int threads;                      /* that have it */
+
+    /* what its threads work with: in other lines of the cache, or they
+     * would be in the way of all others */
+    alignas(64) int lock;
+    Chunk *bins[NBINS];
+    unsigned long nonempty[NBINS / 64];
+    char *end;                          /* where its memory goes on, or
+                                       * NOWHERE */
+    char *limit;                        /* and where it cannot */
+} Pool;
+
+Pool pools[POOLS];
+int pools_taken = 1;                  /* the first so many may have memory */
+
+/* What a thread has for itself. */
+typedef struct
+{
+    Chunk *lists[SMALL / 16];         /* the chunks that wait, linked by
+                                       * `next` alone */
+    size_t bytes;                      /* in all of them */
+    Chunk *away;                      /* those of other pools */
+    size_t away_bytes;
+    Pool *pool;
+    size_t number;                     /* of the pool, and one more: 0 if it
+                                       * has none */
+} Own;
+
+Own shared;                           /* while the program has one thread */
+thread_local Own own;                 /* when it has more: needs register fs,
+                                       * which every thread has by then */
+int threads;                          /* that have a pool */
+size_t share = WAIT_MOST;              /* of each, in what may wait */
+
+/* What follows is for all pools: it has its own lock, which a thread may
+ * take while it has that of a pool, and not the other way round. */
+int lock;
+
+void begin(void)
+{
+    if (threaded)
+        acquire(&lock);
+}
+void end(void)
+{
+    if (threaded)
+        release(&lock);
+}
+
+/* All memory that the heap ever had lies between these two: what is not
+ * there is no block of it.  They only move apart. */
+const char *lowest, *highest;
+
+/* The second word of a block that waits: a number that the program does
+ * not know, and cannot have put there, nor be made to. */
+size_t waits;
+
+void has_memory(const char *p, size_t n)
+{
+    const unsigned GRND_NONBLOCK = 1;
+
+    begin();
+    if (!lowest || p < lowest)
+        lowest = p;
+    if (p + n > highest)
+        highest = p + n;
+    if (!waits)
+    {
+        /* where there is no system to ask, the address has to do */
+        if (sys3(SYS_GETRANDOM, (long)&waits, sizeof waits, GRND_NONBLOCK)
+            != sizeof waits)
+            waits = (size_t)p * 0x9e3779b97f4a7c15;
+        waits |= 1;                   /* and no pointer to a chunk */
+    }
+    end();
+}
+
+void enter(Pool *a)
+{
+    if (threaded)
+        acquire(&a->lock);
+}
+void leave(Pool *a)
+{
+    if (threaded)
+        release(&a->lock);
+}
+
+Pool *pool_of(const Chunk *c)
+{
+    return &pools[c->head >> 56];
+}
+
+size_t size_of(const Chunk *c)
+{
+    return c->head & ~(POOL | (size_t)FLAGS);
+}
+
+/* The chunk n bytes after c. */
+Chunk *after(Chunk *c, size_t n)
+{
+    return (Chunk *)((char *)c + n);
+}
+
+void *payload(Chunk *c)
+{
+    return (char *)c + sizeof(size_t);
+}
+
+Chunk *chunk_of(void *p)
+{
+    return (Chunk *)((char *)p - sizeof(size_t));
+}
+
+/* The last word of the n bytes at c. */
+size_t *last_word(Chunk *c, size_t n)
+{
+    return (size_t *)((char *)c + n - sizeof(size_t));
+}
+
+/* Small sizes have a bin each; larger ones four per power of two. */
+int bin_of(size_t n)
+{
+    int k;
+    unsigned long top;
+
+    if (n < SMALL)
+        return (int)(n / 16);
+    asm("bsrq %rcx, %rax", %rcx = n, top = %rax);
+    k = (int)top - 10;                /* n >> k is from 1024 to 2047 */
+    k = 64 + k * 4 + (int)(n >> k >> 8 & 3);
+    return k < NBINS ? k : NBINS - 1;
+}
+
+void insert(Pool *a, Chunk *c, size_t n)
+{
+    int b;
+
+    b = bin_of(n);
+    c->head = n | FREE | (c->head & SAME);
+    *last_word(c, n) = n;
+    after(c, n)->head |= PREV_FREE;
+    c->prev = NULL;
+    c->next = a->bins[b];
+    if (c->next)
+        c->next->prev = c;
+    a->bins[b] = c;
+    a->nonempty[b / 64] |= 1UL << (b % 64);
+}
+
+void unlink_chunk(Pool *a, Chunk *c)
+{
+    int b;
+
+    if (c->next)
+        c->next->prev = c->prev;
+    if (c->prev)
+    {
+        c->prev->next = c->next;
+        return;
+    }
+    b = bin_of(size_of(c));
+    a->bins[b] = c->next;
+    if (!c->next)
+        a->nonempty[b / 64] &= ~(1UL << (b % 64));
+}
+
+/* The free chunk c of `size` bytes gives its first n bytes away.  If what
+ * is left belongs in the same bin, it takes the place of c there: that is
+ * less work than to take c out and to put the rest in, and it is what
+ * happens to the large chunk at the end of a pool all the time.  False
+ * if it does not belong there; then nothing is done. */
+bool give_front(Pool *a, Chunk *c, size_t size, size_t n)
+{
+    Chunk *rest, *next, *prev;
+    int b;
+
+    if (size - n < MIN_CHUNK)
+        return false;
+    b = bin_of(size);
+    if (bin_of(size - n) != b)
+        return false;
+    next = c->next;
+    prev = c->prev;
+    rest = after(c, n);
+    rest->head = (size - n) | FREE | (c->head & POOL);
+    rest->next = next;
+    rest->prev = prev;
+    if (next)
+        next->prev = rest;
+    if (prev)
+        prev->next = rest;
+    else
+        a->bins[b] = rest;
+    *last_word(rest, size - n) = size - n;
+    return true;
+}
+
+/* Free the n bytes at c, joining free neighbors.  True if much is free
+ * there now, and not at the end of the pool, where the system could get
+ * it back: chunks that wait may be what is in the way. */
+bool free_chunk(Pool *a, Chunk *c, size_t n)
+{
+    Chunk *d;
+    size_t k;
+
+    c->head |= FREE;                  /* stays if c joins the one before */
+    d = after(c, n);
+    if (d->head & FREE)
+    {
+        unlink_chunk(a, d);
+        n += size_of(d);
+    }
+    if (c->head & PREV_FREE)
+    {
+        k = *((size_t *)c - 1);
+        c = (Chunk *)((char *)c - k);
+        n += k;
+        if (bin_of(k) == bin_of(n))
+        {
+            /* the one before stays where it is, and is larger */
+            c->head = n | (c->head & (SAME | FREE));
+            *last_word(c, n) = n;
+            after(c, n)->head |= PREV_FREE;
+        }
+        else
+        {
+            unlink_chunk(a, c);
+            insert(a, c, n);
+        }
+    }
+    else
+    {
+        insert(a, c, n);
+    }
+    if (n < MUCH || a->end == NOWHERE)
+        return false;
+    if ((char *)c + n + sizeof(size_t) != a->end)
+        return true;
+    give_back(a, c, n);
+    return false;
+}
+
+/* Move the end of the memory of a to `to`; false if the system does not. */
+bool set_end(Pool *a, char *to)
+{
+    if (a == &pools[0])
+    {
+        if (sys1(SYS_BRK, 0) != (long)a->end)
+        {
+            a->end = NOWHERE;         /* the break is not ours */
+            return false;
+        }
+        return sys1(SYS_BRK, (long)to) == (long)to;
+    }
+    if (to > a->limit)
+        return false;
+    if (to > a->end)                  /* PROT_READ | PROT_WRITE */
+        return sys3(SYS_MPROTECT, (long)a->end, to - a->end, 3) == 0;
+    /* new pages that are not there: PROT_NONE, MAP_PRIVATE | MAP_FIXED
+     * | MAP_ANONYMOUS | MAP_NORESERVE */
+    return sys6(SYS_MMAP, (long)to, a->end - to, 0, 0x4032, -1, 0) == (long)to;
+}
+
+/* The pool ends with the n free bytes at c, and that is much: a program
+ * that needed a lot for a while does not keep it for ever. */
+void give_back(Pool *a, Chunk *c, size_t n)
+{
+    size_t less;
+    char *to;
+
+    less = (n - LEFT) & ~(size_t)4095;
+    to = a->end - less;
+    if (!set_end(a, to))
+        return;
+    unlink_chunk(a, c);
+    a->end = to;
+    a->to = to;
+    after(c, n - less)->head = c->head & POOL;
+    insert(a, c, n - less);
+}
+
+Own *mine(void)
+{
+    return threaded ? &own : &shared;
+}
+
+/* Free for good the chunks of a list that waited.  No pool is locked when
+ * this is called. */
+void free_all(Chunk *c)
+{
+    Chunk *next;
+    Pool *a, *b;
+
+    a = NULL;
+    for (; c; c = next)
+    {
+        next = c->next;
+        c->prev = NULL;               /* it waits no more */
+        b = pool_of(c);
+        if (b != a)
+        {
+            if (a)
+                leave(a);
+            enter(b);
+            a = b;
+        }
+        free_chunk(a, c, size_of(c));
+    }
+    if (a)
+        leave(a);
+}
+
+/* The chunks of other pools that wait with q arrive at their pools. */
+void send_away(Own *q)
+{
+    Chunk *c, *last, *next, *old;
+    Pool *a;
+    size_t n;
+
+    for (c = q->away; c; c = next)
+    {
+        /* those of one pool that follow each other go together */
+        a = pool_of(c);
+        n = size_of(c);
+        for (last = c; last->next && pool_of(last->next) == a;
+             last = last->next)
+            n += size_of(last->next);
+        next = last->next;
+        old = atomic_load(&a->arrived);
+        do
+            last->next = old;
+        while (!atomic_compare_exchange_strong(&a->arrived, &old, c));
+        if (atomic_fetch_add(&a->arrived_bytes, n) + n > ARRIVE_MOST)
+        {
+            /* nobody there has had use for them */
+            atomic_store(&a->arrived_bytes, 0);
+            free_all(atomic_exchange(&a->arrived, NULL));
+        }
+    }
+    q->away = NULL;
+    q->away_bytes = 0;
+}
+
+/* What has arrived at the pool of q, which is locked, waits in the lists
+ * of q as far as it may. */
+void take_arrived(Own *q)
+{
+    Chunk *c, *next;
+    Pool *a;
+    size_t n;
+
+    a = q->pool;
+    atomic_store(&a->arrived_bytes, 0);
+    for (c = atomic_exchange(&a->arrived, NULL); c; c = next)
+    {
+        next = c->next;
+        n = size_of(c);
+        if (q->bytes < share)
+        {
+            c->next = q->lists[n / 16];
+            q->lists[n / 16] = c;
+            q->bytes += n;
+        }
+        else
+        {
+            c->prev = NULL;
+            free_chunk(a, c, n);
+        }
+    }
+}
+
+/* Free for good all that waits with q. */
+void settle(Own *q)
+{
+    int i;
+
+    for (i = MIN_CHUNK / 16; i < len(q->lists); i++)
+    {
+        free_all(q->lists[i]);
+        q->lists[i] = NULL;
+    }
+    q->bytes = 0;
+    send_away(q);
+}
+
+/* The pool that the fewest threads have is that of one more. */
+Pool *take_pool(Own *q)
+{
+    int i, best;
+
+    begin();
+    best = 0;
+    if (threaded)
+        for (i = 1; i < POOLS; i++)
+            if (pools[i].threads < pools[best].threads)
+                best = i;
+    pools[best].threads++;
+    if (best >= pools_taken)
+        pools_taken = best + 1;
+    threads++;
+    share = WAIT_MOST / (size_t)threads;
+    end();
+    q->pool = &pools[best];
+    q->number = (size_t)best + 1;
+    return q->pool;
+}
+
+/* The program gets a second thread; the one that calls this has been the
+ * only one, and goes on with what it has. */
+void threads_begin(void)
+{
+    if (threaded)
+        return;
+    own = shared;
+    memset(&shared, 0, sizeof shared);
+}
+
+/* The thread ends: nobody else can get at what waits in its lists. */
+void thread_ends(void)
+{
+    if (!threaded)
+        return;
+    settle(&own);
+    if (own.pool)
+    {
+        begin();
+        own.pool->threads--;
+        threads--;
+        share = WAIT_MOST / (size_t)(threads ? threads : 1);
+        end();
+        own.pool = NULL;
+        own.number = 0;
+    }
+}
+
+/* fork: the heap is at rest while it happens, so that the new process has
+ * it in order.  That process has only the thread which called fork. */
+void heap_rests(void)
+{
+    int i;
+
+    if (!threaded)
+        return;
+    for (i = 0; i < POOLS; i++)
+        acquire(&pools[i].lock);
+    acquire(&lock);
+}
+void heap_goes_on(bool forked)
+{
+    int i;
+
+    if (!threaded)
+        return;
+    release(&lock);
+    for (i = POOLS; i-- > 0;)
+    {
+        release(&pools[i].lock);
+        if (forked)
+            pools[i].threads = 0;
+    }
+    if (forked)
+    {
+        shared = own;
+        if (shared.pool)
+            shared.pool->threads = 1;
+        threads = shared.pool != NULL;
+        share = WAIT_MOST;
+        threaded = false;
+    }
+}
+
+/* Shrink the in-use chunk c to n bytes, freeing a useful remainder. */
+void trim(Pool *a, Chunk *c, size_t n)
+{
+    size_t old;
+    Chunk *rest;
+
+    old = size_of(c);
+    if (old - n < MIN_CHUNK)
+        return;
+    c->head = n | (c->head & (POOL | (size_t)FLAGS));
+    rest = after(c, n);
+    rest->head = c->head & POOL;
+    free_chunk(a, rest, old - n);
+}
+
+/* Where the memory of a begins, when it gets its first. */
+void begin_memory(Pool *a)
+{
+    long r, to;
+
+    a->end = NOWHERE;
+    if (a == &pools[0])
+    {
+        r = sys1(SYS_BRK, 0);
+        to = (r + 4095) & -4096L;
+        if (r > 0 && (to == r || sys1(SYS_BRK, to) == to))
+            a->end = (char *)to;
+        return;
+    }
+    /* PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE */
+    r = sys6(SYS_MMAP, 0, (long)RESERVED, 0, 0x4022, -1, 0);
+    if (r >= 0 || r < -4095)
+    {
+        a->end = (char *)r;
+        a->limit = a->end + RESERVED;
+    }
+}
+
+/* Memory for a chunk of `need` bytes; false if there is none. */
+bool more_memory(Pool *a, size_t need)
+{
+    size_t n, tag;
+    char *p;
+    Chunk *c;
+
+    n = (need + 64 + GROW - 1) / GROW * GROW;
+    tag = (size_t)(a - pools) << 56;
+    if (!a->end)
+        begin_memory(a);
+    if (a->end != NOWHERE && set_end(a, a->end + n))
+    {
+        p = a->end;
+        a->end += n;
+        a->to = a->end;
+        has_memory(p, n);
+        if (a->from)
+        {
+            /* the old end marker becomes the new chunk's head */
+            c = (Chunk *)(p - sizeof(size_t));
+            c->head &= SAME;
+            after(c, n)->head = tag;
+            free_chunk(a, c, n);
+            return true;
+        }
+        a->from = p;
+    }
+    else
+    {
+        p = pages(n);
+        if (!p)
+            return false;
+        has_memory(p, n);
+    }
+    /* payloads are 16-byte aligned, so heads are 8 past a multiple of 16 */
+    c = (Chunk *)(p + 8);
+    c->head = tag;
+    after(c, n - 16)->head = tag;
+    free_chunk(a, c, n - 16);
+    return true;
+}
+
+int lowest_bit(unsigned long w)
+{
+    unsigned long bit;
+
+    asm("bsfq %rcx, %rax", %rcx = w, bit = %rax);
+    return (int)bit;
+}
+
+Chunk *find(Pool *a, size_t n)
+{
+    int b, i;
+    Chunk *c;
+    unsigned long w;
+
+    b = bin_of(n);
+    for (c = a->bins[b]; c; c = c->next)
+        if (size_of(c) >= n)
+            return c;
+    if (++b >= NBINS)
+        return NULL;
+    /* anything in a higher bin is large enough */
+    w = a->nonempty[b / 64] & ~0UL << (b % 64);
+    for (i = b / 64;;)
+    {
+        if (w)
+            return a->bins[i * 64 + lowest_bit(w)];
+        if (++i == NBINS / 64)
+            return NULL;
+        w = a->nonempty[i];
+    }
+}
+
+/* Chunk size for a request, 0 if absurd. */
+size_t chunk_size(size_t n)
+{
+    if (n > ~0UL >> 2)
+        return 0;
+    n = (n + sizeof(size_t) + 15) & ~(size_t)15;
+    return n < MIN_CHUNK ? MIN_CHUNK : n;
+}
+
+/* In a mapping, the word before the head says how many bytes were left out
+ * in front of it, for aligned_alloc. */
+size_t *skipped(Chunk *c)
+{
+    return (size_t *)c - 1;
+}
+
+/* A large block that is freed is kept, a few of them: the next large block
+ * takes the memory of one, which spares the system the work of giving
+ * memory out and of filling it with zeros, and the program that of taking
+ * it page by page.  A block takes of a larger mapping what it needs, the
+ * rest is kept, and the two are one again when the block is freed: so a
+ * program that asks for large blocks again and again calls the system for
+ * none of them.  What is kept and what is in use are together never more
+ * than the program had in use at some time: nothing is kept that it has
+ * not needed before. */
+enum { KEPT = 8 };
+const size_t KEEP_MOST = 32 * 1024 * 1024;       /* bytes, in all */
+const size_t WORTH = 64 * 1024;        /* a rest that is worth keeping */
+Chunk *kept[KEPT];
+int kept_count;
+size_t kept_bytes;
+size_t mapped, mapped_most;            /* bytes of large blocks in use */
+
+/* So many bytes more, or less, are in use as large blocks. */
+void count_mapped(size_t more, size_t less)
+{
+    begin();
+    mapped += more - less;
+    if (mapped > mapped_most)
+        mapped_most = mapped;
+    end();
+}
+
+void unmap(Chunk *c)
+{
+    sys2(SYS_MUNMAP, (long)c - 8 - (long)*skipped(c), (long)size_of(c));
+}
+
+void forget(int i)
+{
+    kept_bytes -= size_of(kept[i]);
+    kept[i] = kept[--kept_count];
+}
+
+/* Keep the mapping of c, which is freed; false if that is not to be.  It
+ * becomes one with a mapping that is kept and lies before or behind it. */
+bool keep(Chunk *c)
+{
+    size_t n;
+    int i, least;
+
+    n = size_of(c);
+    begin();
+    defer end();
+    mapped -= n;
+    if (n > KEEP_MOST || *skipped(c) != 0)
+        return false;
+    for (i = 0; i < kept_count; i++)
+        if ((char *)kept[i] + size_of(kept[i]) == (char *)c
+            || (char *)c + n == (char *)kept[i])
+        {
+            if (kept[i] < c)
+                c = kept[i];
+            n += size_of(kept[i]);
+            forget(i);
+            i = -1;                   /* and the other side */
+        }
+    c->head = n | MAPPED | FREE;
+    if (n > KEEP_MOST)
+    {
+        unmap(c);
+        return true;
+    }
+    kept[kept_count++] = c;
+    kept_bytes += n;
+    /* too many or too much: the smallest go */
+    while (kept_count
+           && (kept_count == KEPT || kept_bytes > KEEP_MOST
+               || kept_bytes + mapped > mapped_most))
+    {
+        least = 0;
+        for (i = 1; i < kept_count; i++)
+            if (size_of(kept[i]) < size_of(kept[least]))
+                least = i;
+        c = kept[least];
+        forget(least);
+        unmap(c);
+    }
+    return true;
+}
+
+/* A mapping of n bytes from those that are kept: the beginning of the
+ * smallest that is large enough, else the largest, which the system makes
+ * larger.  NULL if there is none. */
+Chunk *take_kept(size_t n)
+{
+    Chunk *c, *rest;
+    size_t old, size;
+    int i, best;
+    long r;
+
+    begin();
+    best = -1;
+    old = 0;
+    for (i = 0; i < kept_count; i++)
+    {
+        size = size_of(kept[i]);
+        if (best < 0 || (size >= n ? old < n || size < old
+                         : old < n && size > old))
+        {
+            best = i;
+            old = size;
+        }
+    }
+    if (best < 0)
+    {
+        end();
+        return NULL;
+    }
+    c = kept[best];
+    if (old >= n + WORTH)
+    {
+        rest = after(c, n);
+        *skipped(rest) = 0;
+        rest->head = (old - n) | MAPPED | FREE;
+        kept[best] = rest;
+        kept_bytes -= n;
+        old = n;
+    }
+    else
+    {
+        forget(best);
+    }
+    end();
+    if (old < n)
+    {
+        r = sys4(SYS_MREMAP, (long)c - 8, (long)old, (long)n, 1);
+        if (r < 0 && r >= -4095)
+        {
+            unmap(c);
+            return NULL;
+        }
+        has_memory((const char *)r, n);
+        c = (Chunk *)(r + 8);
+        old = n;
+    }
+    c->head = old | MAPPED | USED;
+    return c;
+}
+
+void *map_big(size_t n)
+{
+    char *p;
+    Chunk *c;
+
+    n = (n + 16 + 4095) & ~4095UL;
+    c = take_kept(n);
+    if (!c)
+    {
+        p = pages(n);
+        if (!p)
+            return NULL;
+        has_memory(p, n);
+        c = (Chunk *)(p + 8);
+        c->head = n | MAPPED;         /* the size of the whole mapping */
+    }
+    count_mapped(size_of(c), 0);
+    return payload(c);
+}
+
+/* A chunk of n bytes from the pool of q: there is none that waits. */
+void *from_pool(Own *q, size_t n)
+{
+    Chunk *c;
+    Pool *a;
+
+    a = q->pool;
+    if (!a)
+        a = take_pool(q);
+    enter(a);
+    defer leave(a);
+    if (a->arrived)
+    {
+        take_arrived(q);
+        if (n < SMALL && q->lists[n / 16])
+        {
+            c = q->lists[n / 16];
+            q->lists[n / 16] = c->next;
+            q->bytes -= n;
+            c->prev = NULL;
+            return payload(c);
+        }
+    }
+    c = find(a, n);
+    if (!c && (q->bytes || q->away))
+    {
+        leave(a);
+        settle(q);
+        enter(a);
+        c = find(a, n);
+    }
+    if (!c)
+    {
+        if (!more_memory(a, n))
+        {
+            errno = ENOMEM;
+            return NULL;
+        }
+        c = find(a, n);
+    }
+    if (give_front(a, c, size_of(c), n))
+    {
+        c->head = n | (c->head & SAME);
+        return payload(c);
+    }
+    unlink_chunk(a, c);
+    c->head = size_of(c) | (c->head & SAME);
+    after(c, size_of(c))->head &= ~(size_t)PREV_FREE;
+    trim(a, c, n);
+    return payload(c);
+}
+
+export extern nodiscard void *malloc(size_t want)
+{
+    size_t n;
+    Chunk *c;
+    Own *q;
+
+    n = chunk_size(want);
+    q = mine();
+    if (n < SMALL)
+    {
+        c = q->lists[n / 16];
+        if (c)
+        {
+            q->lists[n / 16] = c->next;
+            q->bytes -= n;
+            c->prev = NULL;
+            return payload(c);
+        }
+        if (n == 0)
+        {
+            errno = ENOMEM;
+            return NULL;
+        }
+    }
+    if (n >= BIG)
+        return map_big(n);
+    return from_pool(q, n);
+}
+
+/* Is p in the memory at the end of which a pool grows?  That stays as long
+ * as a block is in it, so what is there can be looked at. */
+bool at_home(const char *p)
+{
+    const Pool *a;
+    int i;
+
+    a = &pools[0];
+    if (p > a->from && p < a->to)
+        return true;
+    if (threaded)
+    {
+        a = own.pool;
+        if (a && p > a->from && p < a->to)
+            return true;
+    }
+    for (i = 1; i < pools_taken; i++)
+        if (p > pools[i].from && p < pools[i].to)
+            return true;
+    return false;
+}
+
+/* Is p a block that the program has: what malloc gave and free has not got
+ * back?  This notices what is cheap to notice: an address that malloc never
+ * gives or where the heap has no memory, a block that is free and whose
+ * bytes are as free left them, and a head, of the block or of what follows
+ * it, that the heap cannot have written: the program has, past the end of
+ * the block before it. */
+void check_block(const void *p, const char *by)
+{
+    const Chunk *c, *d;
+    const char *what;
+
+    c = (const Chunk *)((const char *)p - sizeof(size_t));
+    what = NULL;
+    if (((size_t)p & 15) != 0 || (const char *)p < lowest
+        || (const char *)p >= highest)
+        what = "the block is not one that malloc gave";
+    else if (!at_home(p)
+             && sys3(SYS_MSYNC, (long)c & -4096L, 4096, MS_ASYNC) == -ENOMEM)
+        what = "the block is not one that malloc gave, or it is freed "
+            "already";
+    else if (size_of(c) < MIN_CHUNK
+             || ((c->head & FREE) && (c->head & PREV_FREE))
+             || (c->head & (USED | MAPPED)) == USED
+             || c->head >> 56 >= POOLS)
+        what = "the program has written past the end of the block before "
+            "this one, or this is not one that malloc gave";
+    else if (c->head & FREE
+             || (size_of(c) < SMALL && (size_t)c->prev == waits))
+        what = "the block is not one that malloc gave, or it is freed "
+            "already";
+    else if (!(c->head & MAPPED))
+    {
+        d = (const Chunk *)((const char *)c + size_of(c));
+        if (d->head & (PREV_FREE | MAPPED | USED)
+            || (size_of(d) != 0 && size_of(d) < MIN_CHUNK))
+            what = "the program has written past the end of the block";
+    }
+    if (!what)
+        return;
+    fprintf(stderr, "%s: %s\n", by, what);
+    abort();
+}
+
+/* The same, for what a block nearly always is: in the memory of a pool, in
+ * use, with nothing wrong in its head and in the next.  False sends the
+ * block to check_block, which looks closer. */
+bool is_usual(const void *p)
+{
+    const Chunk *c, *d;
+
+    if (((size_t)p & 15) != 0 || !at_home(p))
+        return false;
+    c = (const Chunk *)((const char *)p - sizeof(size_t));
+    if (c->head & (FREE | MAPPED | USED) || size_of(c) < MIN_CHUNK
+        || c->head >> 56 >= POOLS
+        || (size_of(c) < SMALL && (size_t)c->prev == waits))
+        return false;
+    d = (const Chunk *)((const char *)c + size_of(c));
+    return !(d->head & (PREV_FREE | MAPPED | USED))
+        && (size_of(d) == 0 || size_of(d) >= MIN_CHUNK);
+}
+
+/* Is a free chunk of MUCH bytes before or behind the n bytes at c?  A
+ * guess, as nothing is locked: good enough to say whether c should wait. */
+bool by_much(Chunk *c, size_t n)
+{
+    Chunk *d;
+
+    if (c->head & PREV_FREE && *((size_t *)c - 1) >= MUCH)
+        return true;
+    d = after(c, n);
+    return (d->head & FREE) && size_of(d) >= MUCH;
+}
+
+/* The n bytes at c go to their pool: they do not wait with q. */
+void to_pool(Own *q, Chunk *c, size_t n)
+{
+    Pool *a;
+    bool stuck;
+
+    if (c->head & MAPPED)
+    {
+        if (!keep(c))
+            unmap(c);
+        return;
+    }
+    a = pool_of(c);
+    enter(a);
+    stuck = free_chunk(a, c, n);
+    leave(a);
+    if (stuck && q->bytes)
+        settle(q);
+}
+
+export extern void free(void *p)
+{
+    Chunk *c;
+    size_t head, n;
+    Own *q;
+
+    if (!p)
+        return;
+    if (!is_usual(p))
+        check_block(p, "free");
+    c = chunk_of(p);
+    head = c->head;
+    n = head & ~(POOL | (size_t)FLAGS);
+    q = mine();
+    if (n >= SMALL)
+    {
+        to_pool(q, c, n);
+    }
+    else if ((head >> 56) + 1 != q->number)
+    {
+        c->next = q->away;
+        c->prev = (Chunk *)waits;
+        q->away = c;
+        q->away_bytes += n;
+        if (q->away_bytes >= AWAY_MOST)
+            send_away(q);
+    }
+    else if (q->bytes < share
+             && !((head & PREV_FREE || after(c, n)->head & FREE)
+                  && by_much(c, n)))
+    {
+        c->next = q->lists[n / 16];
+        c->prev = (Chunk *)waits;
+        q->lists[n / 16] = c;
+        q->bytes += n;
+    }
+    else
+    {
+        to_pool(q, c, n);
+    }
+}
+
+export extern nodiscard void *calloc(size_t n, size_t size)
+{
+    void *p;
+
+    if (size && n > ~0UL / size)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
+    p = malloc(n * size);
+    if (p && (chunk_of(p)->head & (MAPPED | USED)) != MAPPED)
+        memset(p, 0, n * size);
+    return p;
+}
+
+/* Like malloc, at a multiple of `align`, which is a power of 2.  What malloc
+ * gives is aligned to 16 bytes. */
+export extern nodiscard void *aligned_alloc(size_t align, size_t want)
+{
+    size_t n, skip;
+    void *p;
+    Chunk *c, *rest;
+    Pool *a;
+
+    if (align & (align - 1) || align == 0 || want > ~0UL >> 3)
+    {
+        errno = EINVAL;
+        return NULL;
+    }
+    if (align <= 16)
+        return malloc(want);
+    p = malloc(want + align + MIN_CHUNK);
+    if (!p)
+        return NULL;
+    c = chunk_of(p);
+    skip = -(size_t)p & (align - 1);
+    if (skip == 0)
+        return p;
+    if (skip < MIN_CHUNK)
+        skip += align;
+    rest = after(c, skip);
+    if (c->head & MAPPED)
+    {
+        rest->head = size_of(c) | MAPPED;
+        *skipped(rest) = skip;
+        return payload(rest);
+    }
+    a = pool_of(c);
+    enter(a);
+    defer leave(a);
+    n = size_of(c);
+    rest->head = (n - skip) | (c->head & POOL);
+    c->head = skip | (c->head & (POOL | (size_t)FLAGS));
+    free_chunk(a, c, skip);
+    trim(a, rest, chunk_size(want));
+    return payload(rest);
+}
+
+/* realloc of a block that does not stay as it is: c is its chunk, and n the
+ * size of one for `want` bytes. */
+void *resize(void *p, Chunk *c, size_t n, size_t want)
+{
+    Chunk *d;
+    size_t old, keep;
+    void *q;
+    Pool *a;
+    long r;
+
+    if (c->head & MAPPED)
+    {
+        old = size_of(c) - *skipped(c);
+        if (n >= BIG && *skipped(c) == 0)
+        {
+            n = (n + 16 + 4095) & ~4095UL;
+            if (n == old)
+                return p;
+            /* MREMAP_MAYMOVE */
+            r = sys4(SYS_MREMAP, (long)c - 8, (long)old, (long)n, 1);
+            if (r >= 0 || r < -4095)
+            {
+                has_memory((const char *)r, n);
+                count_mapped(n, old);
+                c = (Chunk *)(r + 8);
+                c->head = n | MAPPED;
+                return payload(c);
+            }
+            /* a system that has mmap and no more, or a mapping that was
+             * made of two and is not one for the system: a new block */
+        }
+        old -= 16;
+    }
+    else
+    {
+        a = pool_of(c);
+        enter(a);
+        defer leave(a);
+        old = size_of(c);
+        d = after(c, old);
+        if (old < n && (d->head & FREE))
+        {
+            /* what grows once often grows again: an eighth more than
+             * asked for, if it is there, spares the next calls the work */
+            keep = n + (old / 8 & ~(size_t)15);
+            if (give_front(a, d, size_of(d), keep - old))
+            {
+                c->head = keep | (c->head & SAME);
+                return p;
+            }
+            if (old + size_of(d) >= n)
+            {
+                unlink_chunk(a, d);
+                old += size_of(d);
+                c->head = old | (c->head & SAME);
+                after(c, old)->head &= ~(size_t)PREV_FREE;
+                trim(a, c, keep < old ? keep : old);
+                return p;
+            }
+        }
+        if (old >= n)
+        {
+            trim(a, c, n);
+            return p;
+        }
+        old -= sizeof(size_t);
+    }
+    q = malloc(want);
+    if (!q)
+        return NULL;
+    memcpy(q, p, old < want ? old : want);
+    free(p);
+    return q;
+}
+
+export extern nodiscard void *realloc(void *p, size_t want)
+{
+    Chunk *c;
+    size_t n, old;
+
+    if (!p)
+        return malloc(want);
+    if (want == 0)
+    {
+        free(p);
+        return NULL;
+    }
+    n = chunk_size(want);
+    if (n == 0)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
+    if (!is_usual(p))
+        check_block(p, "realloc");
+    c = chunk_of(p);
+    /* the size of a block is its own: no other thread changes that.  It
+     * stays as it is if it is no more than an eighth too large: resize
+     * gives a block that grows that much to grow into. */
+    old = size_of(c);
+    if (!(c->head & MAPPED) && old >= n
+        && (old - n < MIN_CHUNK || old - n <= old / 8))
+        return p;
+    return resize(p, c, n, want);
+}

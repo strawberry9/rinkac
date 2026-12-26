@@ -1,0 +1,26 @@
+/* std::stdc::process::failure - abnormal termination */
+import std;
+import std::runtime::sys;
+import std::runtime::faults;
+
+export extern noreturn void abort(void)
+{
+    Frame here;
+    unsigned long set;
+
+    /* who called, and how the program got there */
+    asm("leaq 0(%rip), %rax", here.pc = %rax);
+    asm("movq %rsp, %rax", here.sp = %rax);
+    asm("movq %rbp, %rax", here.bp = %rax);
+    __abort_calls(here);
+    set = 1UL << (SIGABRT - 1);
+    sys4(SYS_SIGPROCMASK, 1, (long)&set, 0, 8);       /* SIG_UNBLOCK */
+    raise(SIGABRT);
+    signal(SIGABRT, SIG_DFL);                  /* the handler returned */
+    raise(SIGABRT);
+    sys1(SYS_EXIT_GROUP, 127);
+    /* a program without a system that ends it: where an index outside of
+     * its array ends there too, and the program may have a handler */
+    for (;;)
+        asm("ud2");
+}

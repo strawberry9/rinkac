@@ -1,0 +1,9 @@
+mismatch.rkc:8:44: error: '%d' prints an 'int', but its argument is 'long': write '%ld'
+    printf("%d people, %d of them here\n", population, share);
+                                           ^
+mismatch.rkc:8:56: error: '%d' needs an integer, but its argument is 'double'
+    printf("%d people, %d of them here\n", population, share);
+                                                       ^
+mismatch.rkc:9:12: error: '%s' has no argument
+    printf("%s\n");
+           ^

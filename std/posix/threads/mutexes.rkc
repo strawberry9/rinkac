@@ -1,0 +1,108 @@
+/* std::posix::threads::mutexes - one thread at a time, and waiting for
+ * a change */
+import std;
+import std::runtime::locks;
+
+/* as large as those of the C library, and aligned like them */
+export typedef struct { int lock, spare; unsigned long unused[4]; } pthread_mutex_t;
+export typedef struct { int unused; } pthread_mutexattr_t;
+export typedef struct { int changes, spare; unsigned long unused[5]; } pthread_cond_t;
+export typedef struct { int unused; } pthread_condattr_t;
+export typedef int pthread_once_t;
+export const pthread_once_t PTHREAD_ONCE_INIT = 0;
+
+export extern int pthread_mutex_init(pthread_mutex_t *m,
+                                    const pthread_mutexattr_t *attr)
+{
+    memset(m, 0, sizeof *m);
+    return 0;
+}
+export extern int pthread_mutex_destroy(pthread_mutex_t *m)
+{
+    return atomic_load(&m->lock) ? EBUSY : 0;
+}
+
+/* Wait until no thread has m, and take it.  A thread that has it already
+ * would wait for ever. */
+export extern int pthread_mutex_lock(pthread_mutex_t *m)
+{
+    acquire(&m->lock);
+    return 0;
+}
+/* Take m, or return EBUSY if a thread has it. */
+export extern int pthread_mutex_trylock(pthread_mutex_t *m)
+{
+    int free = 0;
+
+    return atomic_compare_exchange_strong(&m->lock, &free, 1) ? 0 : EBUSY;
+}
+export extern int pthread_mutex_unlock(pthread_mutex_t *m)
+{
+    release(&m->lock);
+    return 0;
+}
+
+export extern int pthread_cond_init(pthread_cond_t *c,
+                                   const pthread_condattr_t *attr)
+{
+    memset(c, 0, sizeof *c);
+    return 0;
+}
+export extern int pthread_cond_destroy(pthread_cond_t *c)
+{
+    return 0;
+}
+
+/* Unlock m, wait for a signal, and lock m again.  This may also return
+ * without one, so it belongs into a loop: while (!ready) wait. */
+export extern int pthread_cond_wait(pthread_cond_t *c,
+                                   pthread_mutex_t *m)
+{
+    return pthread_cond_timedwait(c, m, NULL);
+}
+
+/* The same, but return ETIMEDOUT at the time `end` of CLOCK_REALTIME. */
+export extern int pthread_cond_timedwait(pthread_cond_t *c,
+                                        pthread_mutex_t *m,
+                                        const struct timespec *end)
+{
+    int before = atomic_load(&c->changes), why;
+
+    release(&m->lock);
+    why = sleep_on(&c->changes, before, end);
+    /* others may wait for m, too: only `2` wakes them */
+    while (atomic_exchange(&m->lock, 2) != 0)
+        sleep_on(&m->lock, 2, NULL);
+    return why == ETIMEDOUT || why == EINVAL ? why : 0;
+}
+
+/* Wake one thread that waits, or all of them. */
+export extern int pthread_cond_signal(pthread_cond_t *c)
+{
+    atomic_fetch_add(&c->changes, 1);
+    wake(&c->changes, 1);
+    return 0;
+}
+export extern int pthread_cond_broadcast(pthread_cond_t *c)
+{
+    atomic_fetch_add(&c->changes, 1);
+    wake(&c->changes, INT_MAX);
+    return 0;
+}
+
+/* Call f if nobody has done so with this `once`, and wait until it is done
+ * if somebody else is at it. */
+export extern int pthread_once(pthread_once_t *once, void (*f)(void))
+{
+    int state = 0;
+
+    if (atomic_compare_exchange_strong(once, &state, 1))
+    {
+        f();
+        atomic_store(once, 2);
+        wake(once, INT_MAX);
+    }
+    while (atomic_load(once) == 1)
+        sleep_on(once, 1, NULL);
+    return 0;
+}

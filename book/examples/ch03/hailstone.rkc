@@ -1,0 +1,21 @@
+// How long does it take from a starting number down to 1?
+import std;
+
+int main(void)
+{
+    long n = 27, highest = 27;
+    int steps = 0;
+
+    while (n != 1)
+    {
+        if (n % 2 == 0)
+            n /= 2;
+        else
+            n = 3 * n + 1;
+        if (n > highest)
+            highest = n;
+        steps++;
+    }
+    printf("27 arrives at 1 after %v steps, by way of %v\n", steps, highest);
+    return 0;
+}

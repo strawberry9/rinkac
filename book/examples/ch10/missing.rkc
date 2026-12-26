@@ -1,0 +1,20 @@
+import std;
+
+typedef enum { NORTH, EAST, SOUTH, WEST } Direction;
+
+int dx(Direction d)
+{
+    switch (d)
+    {
+    case EAST: return 1;
+    case WEST: return -1;
+    case NORTH: return 0;
+    }
+    return 0;
+}
+
+int main(void)
+{
+    printf("%v\n", dx(SOUTH));
+    return 0;
+}

@@ -1,0 +1,207 @@
+/* Which types are needed, and what they are called in the module. */
+import std;
+import text;
+import types;
+import tokens::File;
+import parse::Item;
+import parse::items;
+import parse::find_item;
+
+typedef struct
+{
+    const char *c, *rinka;
+} Known;
+
+/* These are what std has already, whichever header declares them. */
+const Known TYPES[] = {
+    { "size_t", "size_t" }, { "ssize_t", "ssize_t" },
+    { "ptrdiff_t", "ptrdiff_t" }, { "uintptr_t", "uintptr_t" },
+    { "intptr_t", "intptr_t" }, { "intmax_t", "intmax_t" },
+    { "uintmax_t", "uintmax_t" }, { "int8_t", "int8_t" },
+    { "int16_t", "int16_t" }, { "int32_t", "int32_t" },
+    { "int64_t", "int64_t" }, { "uint8_t", "uint8_t" },
+    { "uint16_t", "uint16_t" }, { "uint32_t", "uint32_t" },
+    { "uint64_t", "uint64_t" }, { "off_t", "off_t" }, { "pid_t", "pid_t" },
+    { "mode_t", "mode_t" }, { "uid_t", "uid_t" }, { "gid_t", "gid_t" },
+    { "socklen_t", "socklen_t" },
+    { "va_list", "va_list" }, { "__gnuc_va_list", "va_list" },
+    { "time_t", "time_t" }, { "clock_t", "clock_t" },
+    { "wchar_t", "wchar_t" }, { "FILE", "FILE" }, { "DIR", "DIR" }
+};
+
+const Known STRUCTURES[] = {
+    { "_IO_FILE", "FILE" }, { "tm", "struct tm" },
+    { "timespec", "struct timespec" }, { "timeval", "struct timeval" },
+    { "sockaddr", "struct sockaddr" }, { "in_addr", "struct in_addr" },
+    { "in6_addr", "struct in6_addr" },
+    { "sockaddr_in", "struct sockaddr_in" },
+    { "sockaddr_in6", "struct sockaddr_in6" },
+    { "sockaddr_un", "struct sockaddr_un" }, { "addrinfo", "struct addrinfo" },
+    { "sockaddr_storage", "struct sockaddr_storage" },
+    { "pollfd", "struct pollfd" }, { "stat", "struct stat" },
+    { "dirent", "struct dirent" }, { "__dirstream", "DIR" }
+};
+
+Table used;                           /* the names of the module's typedefs */
+
+const char *known(const Known *k, size_t n, const char *name)
+{
+    for (size_t i = 0; i < n; i++)
+        if (strcmp(k[i].c, name) == 0)
+            return k[i].rinka;
+    return NULL;
+}
+
+export bool is_wanted(const Item *i)
+{
+    return i->file && i->file->is_wanted;
+}
+
+export bool is_type(const char *name)
+{
+    return find(&used, name) != NULL;
+}
+
+bool is_number(Type *t)
+{
+    Kind k = real(t)->kind;
+
+    return k == INT || k == FLOAT || k == BOOL || k == VOID;
+}
+
+/* A name that an item can have. */
+const char *item_name(const char *name)
+{
+    return is_taken(name) ? join(name, "_") : name;
+}
+
+void name_alias(Item *i)
+{
+    Alias *a = i->alias;
+    Type *t = i->type;
+    const char *name = item_name(i->name);
+
+    a->name = name;
+    a->rinka = known(TYPES, len(TYPES), i->name);
+    if (a->rinka || find_item(i->name) != i)
+        return;
+    /* `typedef struct { ... } name;` is how the structure is declared */
+    if (t->kind == RECORD && !t->record->name && !t->record->tag)
+    {
+        t->record->name = name;
+        t->record->is_typedef = true;
+        if (a->align > t->record->align)
+            t->record->align = a->align;
+    }
+    else if (t->kind == ENUM && !t->enumeration->name && !t->enumeration->tag)
+    {
+        t->enumeration->name = name;
+        t->enumeration->is_typedef = true;
+    }
+    while (t->kind == ARRAY || t->kind == POINTER)
+        t = t->base;
+    if (t->kind == RECORD && !t->record->name && !t->record->tag)
+        t->record->name = join(t->record->is_union ? "union " : "struct ",
+                               join(name, "_struct"));
+}
+
+export void choose_names(void)
+{
+    for (int k = 0; k < items.count; k++)
+    {
+        Item *i = items.all[k];
+
+        if (i->what == parse::RECORD_ITEM && i->name && !is_wanted(i))
+        {
+            i->record->name = known(STRUCTURES, len(STRUCTURES), i->name);
+            i->record->is_from_std = i->record->name != NULL;
+        }
+    }
+    for (int k = 0; k < items.count; k++)
+        if (items.all[k]->what == parse::ALIAS)
+            name_alias(items.all[k]);
+    for (int k = 0; k < items.count; k++)
+    {
+        Item *i = items.all[k];
+
+        /* a tag keeps its name, which is beside those of all others */
+        if (i->what == parse::RECORD_ITEM && !i->record->name && i->name)
+            i->record->name = join(i->record->is_union ? "union " : "struct ",
+                                   item_name(i->name));
+        if (i->what == parse::ENUM_ITEM && !i->enumeration->name && i->name)
+            i->enumeration->name = join("enum ", item_name(i->name));
+    }
+    for (int k = 0; k < items.count; k++)
+    {
+        Item *i = items.all[k];
+
+        if (i->what == parse::ALIAS)
+            put(&used, i->alias->name, i);
+    }
+}
+
+/* What stands for a typedef: itself, or the type behind it. */
+export Type *shown(Type *t)
+{
+    while (t->kind == NAMED && !t->alias->rinka)
+    {
+        const Item *i = find_item(t->alias->name);
+        bool own = i && i->alias == t->alias && is_wanted(i);
+        Type *base = t->base;
+
+        if (own && !(base->kind == RECORD
+                     && base->record->name == t->alias->name)
+            && !(base->kind == ENUM
+                 && base->enumeration->name == t->alias->name))
+            break;
+        if (!own && !is_number(t) && base->kind != RECORD
+            && base->kind != ENUM && base->kind != NAMED)
+            break;
+        if (t->is_const || t->is_volatile)
+            t = parse::qualify(base, t->is_const, t->is_volatile);
+        else
+            t = base;
+    }
+    return t;
+}
+
+/* Mark all types that t mentions. */
+export void need(Type *t)
+{
+    t = shown(t);
+    switch (t->kind)
+    {
+    case NAMED:
+        if (!t->alias->rinka && !t->alias->is_needed)
+        {
+            t->alias->is_needed = true;
+            need(t->base);
+        }
+        break;
+    case POINTER: case ARRAY:
+        need(t->base);
+        break;
+    case FUNCTION:
+        need(t->base);
+        for (int i = 0; i < t->parameter_count; i++)
+            need(t->parameters[i].type);
+        break;
+    case RECORD:
+        need_record(t->record);
+        break;
+    case ENUM:
+        t->enumeration->is_needed = true;
+        break;
+    default:
+        break;
+    }
+}
+
+export void need_record(Record *r)
+{
+    if (r->is_needed || r->is_from_std)
+        return;
+    r->is_needed = true;
+    for (int i = 0; i < r->count; i++)
+        need(r->members[i].type);
+}

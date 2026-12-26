@@ -1,0 +1,10 @@
+import std;
+
+int main(void)
+{
+    int total = 104, count = 5;
+    double average = total / count;
+
+    printf("%.2f\n", average);
+    return 0;
+}

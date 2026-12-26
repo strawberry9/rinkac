@@ -1,0 +1,88 @@
+/* std::rinka::text::parsing - the number that a text is
+ *
+ * atoi takes what it can read for a number and says nothing about the rest.
+ * Here all of the text has to be the number, without spaces around it, and
+ * the number has to fit.  If so it goes to *n and the result is true; if not,
+ * *n stays as it is. */
+import std;
+import std::runtime::digits::parse_float;
+
+int digit(char c)
+{
+    if (isdigit(c))
+        return c - '0';
+    return isalpha(c) ? tolower(c) - 'a' + 10 : 99;
+}
+
+/* Digits of a base from 2 to 36, without a sign or a prefix. */
+export nodiscard bool parse_digits(const char[] s, int base, unsigned long *n)
+{
+    unsigned long value = 0, most;
+
+    if (s.len == 0 || base < 2 || base > 36)
+        return false;
+    most = ULONG_MAX / base;
+    for (size_t i = 0; i < s.len; i++)
+    {
+        int d = digit(s[i]);
+
+        if (d >= base || value > most || value * base > ULONG_MAX - d)
+            return false;
+        value = value * base + d;
+    }
+    *n = value;
+    return true;
+}
+
+export nodiscard bool parse_ulong(const char[] s, unsigned long *n)
+{
+    return parse_digits(s, 10, n);
+}
+
+/* With a sign or without. */
+export nodiscard bool parse_long(const char[] s, long *n)
+{
+    bool negative = s.len > 0 && s[0] == '-';
+    unsigned long value;
+
+    if (s.len > 0 && (s[0] == '-' || s[0] == '+'))
+        s = s[1..];
+    if (!parse_digits(s, 10, &value) || value > (unsigned long)LONG_MAX + negative)
+        return false;
+    *n = (long)(negative ? -value : value);
+    return true;
+}
+
+export nodiscard bool parse_int(const char[] s, int *n)
+{
+    long value;
+
+    if (!parse_long(s, &value) || value < INT_MIN || value > INT_MAX)
+        return false;
+    *n = (int)value;
+    return true;
+}
+
+/* All that strtod reads: 1.5, -2e10, 0x1.8p3, inf, nan.  One that is too large
+ * for a double does not fit; one that is too small is 0, or near to it. */
+export nodiscard bool parse_double(const char[] s, double *n)
+{
+    char few[64], *text = few, *end;
+    double value;
+    bool good;
+
+    if (s.len == 0 || isspace(s[0]))
+        return false;
+    if (s.len >= sizeof few)
+        text = need(s.len + 1);
+    memcpy(text, s.ptr, s.len);
+    text[s.len] = 0;
+    value = (double)parse_float(text, &end, 53);
+    /* an infinity is the word, with its n, or a number that is too large */
+    good = end == text + s.len && (!isinf(value) || strpbrk(text, "nN"));
+    if (text != few)
+        free(text);
+    if (good)
+        *n = value;
+    return good;
+}

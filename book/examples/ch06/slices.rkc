@@ -1,0 +1,28 @@
+// Functions that take arrays of any length, and parts of arrays.
+import std;
+
+long sum(const int[] numbers)
+{
+    long total = 0;
+
+    for (size_t i = 0; i < len(numbers); i++)
+        total += numbers[i];
+    return total;
+}
+
+void fill(int[] numbers, int value)
+{
+    for (size_t i = 0; i < len(numbers); i++)
+        numbers[i] = value;
+}
+
+int main(void)
+{
+    int days[10] = { 3, 1, 4, 1, 5, 9, 2, 6, 5, 3 };
+    int[] middle = days[3..7];        // the elements 3, 4, 5 and 6
+
+    printf("all: %v, middle: %v, first three: %v\n", sum(days), sum(middle), sum(days[..3]));
+    fill(middle, 0);
+    printf("after fill: %v, and days[4] is %v\n", sum(days), days[4]);
+    return 0;
+}

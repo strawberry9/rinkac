@@ -1,0 +1,20 @@
+// A date in 32 bits.
+import std;
+
+typedef struct
+{
+    unsigned day : 5;                   // 1 to 31
+    unsigned month : 4;                 // 1 to 12
+    unsigned year : 23;
+} Date;
+
+int main(void)
+{
+    Date d = { 29, 2, 2024 };
+
+    d.day += 1;
+    printf("%v.%v.%v in %v bytes\n", d.day, d.month, d.year, sizeof d);
+    d.day += 2;                       // 32 does not fit into 5 bits
+    printf("%v.%v.%v\n", d.day, d.month, d.year);
+    return 0;
+}

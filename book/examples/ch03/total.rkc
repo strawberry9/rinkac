@@ -1,0 +1,19 @@
+// Adds up all the numbers that it is given.
+import std;
+
+int main(void)
+{
+    double total = 0, value = 0;
+    int count = 0;
+
+    while (scanf("%lf", &value) == 1)
+    {
+        total += value;
+        count++;
+    }
+    if (count == 0)
+        printf("There were no numbers.\n");
+    else
+        printf("%v numbers, total %v, average %v\n", count, total, total / count);
+    return 0;
+}

@@ -1,0 +1,6 @@
+after.rkc:12:34: error: 'p' is used after it was given to 'free'
+    for (Node *p = first; p; p = p->next)
+                                 ^
+after.rkc:13:14: note: that happens here: take what is needed from 'p' before, or assign to it after
+    free(p);
+         ^

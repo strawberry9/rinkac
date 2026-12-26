@@ -1,0 +1,96 @@
+/* std::rinka::text::unicode - characters in text
+ *
+ * Text is bytes, and the bytes of a character are its UTF-8.  A character is
+ * an unsigned, its number in Unicode.  What is not UTF-8 is read as U+FFFD,
+ * the replacement character, once for each piece of it that cannot be the
+ * beginning of a character, as other programs do; so these functions take
+ * any bytes, and never stop before the end. */
+import std;
+import std::runtime::utf8::utf8_get;
+import std::runtime::utf8::utf8_put;
+
+const unsigned REPLACEMENT = 0xfffd;
+
+/* How many bytes at the front of s are ASCII, or a few less. */
+size_t plain(const char[] s)
+{
+    size_t n = 0;
+    unsigned long w;
+
+    for (; s.len - n >= sizeof w; n += sizeof w)
+    {
+        memcpy(&w, s.ptr + n, sizeof w);
+        if (w & 0x8080808080808080)
+            break;
+    }
+    return n;
+}
+
+/* Take the next character off the front of rest; false if it is empty. */
+export nodiscard bool next_utf8(const char[] *rest, unsigned *c)
+{
+    const char[] s = *rest;
+    size_t size = 1;
+
+    if (s.len == 0)
+        return false;
+    if (s[0] < 0x80)
+        *c = s[0];
+    else if (!utf8_get(s, c, &size))
+        *c = REPLACEMENT;
+    *rest = s[size..];
+    return true;
+}
+
+/* Is all of it UTF-8? */
+export bool slice_is_utf8(const char[] s)
+{
+    unsigned c;
+    size_t size;
+
+    for (;;)
+    {
+        s = s[plain(s)..];
+        if (s.len == 0)
+            return true;
+        if (!utf8_get(s, &c, &size))
+            return false;
+        s = s[size..];
+    }
+}
+
+/* How many characters next_utf8 would find. */
+export size_t slice_count_utf8(const char[] s)
+{
+    size_t n = 0, size;
+    unsigned c;
+
+    for (;;)
+    {
+        size = plain(s);
+        n += size;
+        s = s[size..];
+        if (s.len == 0)
+            return n;
+        utf8_get(s, &c, &size);
+        s = s[size..];
+        n++;
+    }
+}
+
+/* Add a character to a Text.  What is none is added as U+FFFD. */
+export void text_put_utf8(Text *t, unsigned c)
+{
+    char bytes[4];
+    size_t size;
+
+    if (c < 0x80)
+    {
+        text_putc(t, (char)c);
+        return;
+    }
+    size = utf8_put(bytes, c);
+    if (size == 0)
+        size = utf8_put(bytes, REPLACEMENT);
+    text_write(t, bytes[..size]);
+}

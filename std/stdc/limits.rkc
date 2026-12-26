@@ -1,0 +1,141 @@
+/* std::stdc::limits - the ranges of the types: <limits.h>, <float.h> and the
+ * limits and types of <stdint.h>
+ *
+ * A char has 8 bits and no sign, an int 32 bits, a long and a long long 64.
+ * float is an IEEE single, double an IEEE double.  There is no long double,
+ * and so no LDBL_ limits. */
+import std;
+
+export const int CHAR_BIT = 8;
+
+export const signed char SCHAR_MIN = -128;
+export const signed char SCHAR_MAX = 127;
+export const char UCHAR_MAX = 255;
+export const char CHAR_MIN = 0;
+export const char CHAR_MAX = 255;
+
+export const short SHRT_MIN = -32768;
+export const short SHRT_MAX = 32767;
+export const unsigned short USHRT_MAX = 65535;
+
+export const int INT_MIN = -2147483647 - 1;
+export const int INT_MAX = 2147483647;
+export const unsigned UINT_MAX = 4294967295U;
+
+export const long LONG_MIN = -9223372036854775807 - 1;
+export const long LONG_MAX = 9223372036854775807;
+export const unsigned long ULONG_MAX = 18446744073709551615U;
+
+export const long long LLONG_MIN = LONG_MIN;
+export const long long LLONG_MAX = LONG_MAX;
+export const unsigned long long ULLONG_MAX = ULONG_MAX;
+
+/* ---- <stdint.h>; the types of an exact size are in std::stdc::core ---- */
+
+export typedef signed char int_least8_t;
+export typedef short int_least16_t;
+export typedef int int_least32_t;
+export typedef long int_least64_t;
+export typedef unsigned char uint_least8_t;
+export typedef unsigned short uint_least16_t;
+export typedef unsigned uint_least32_t;
+export typedef unsigned long uint_least64_t;
+
+export typedef signed char int_fast8_t;
+export typedef long int_fast16_t;
+export typedef long int_fast32_t;
+export typedef long int_fast64_t;
+export typedef unsigned char uint_fast8_t;
+export typedef unsigned long uint_fast16_t;
+export typedef unsigned long uint_fast32_t;
+export typedef unsigned long uint_fast64_t;
+
+export const int8_t INT8_MIN = SCHAR_MIN;
+export const int8_t INT8_MAX = SCHAR_MAX;
+export const uint8_t UINT8_MAX = UCHAR_MAX;
+export const int16_t INT16_MIN = SHRT_MIN;
+export const int16_t INT16_MAX = SHRT_MAX;
+export const uint16_t UINT16_MAX = USHRT_MAX;
+export const int32_t INT32_MIN = INT_MIN;
+export const int32_t INT32_MAX = INT_MAX;
+export const uint32_t UINT32_MAX = UINT_MAX;
+export const int64_t INT64_MIN = LONG_MIN;
+export const int64_t INT64_MAX = LONG_MAX;
+export const uint64_t UINT64_MAX = ULONG_MAX;
+
+export const int_least8_t INT_LEAST8_MIN = SCHAR_MIN;
+export const int_least8_t INT_LEAST8_MAX = SCHAR_MAX;
+export const uint_least8_t UINT_LEAST8_MAX = UCHAR_MAX;
+export const int_least16_t INT_LEAST16_MIN = SHRT_MIN;
+export const int_least16_t INT_LEAST16_MAX = SHRT_MAX;
+export const uint_least16_t UINT_LEAST16_MAX = USHRT_MAX;
+export const int_least32_t INT_LEAST32_MIN = INT_MIN;
+export const int_least32_t INT_LEAST32_MAX = INT_MAX;
+export const uint_least32_t UINT_LEAST32_MAX = UINT_MAX;
+export const int_least64_t INT_LEAST64_MIN = LONG_MIN;
+export const int_least64_t INT_LEAST64_MAX = LONG_MAX;
+export const uint_least64_t UINT_LEAST64_MAX = ULONG_MAX;
+
+export const int_fast8_t INT_FAST8_MIN = SCHAR_MIN;
+export const int_fast8_t INT_FAST8_MAX = SCHAR_MAX;
+export const uint_fast8_t UINT_FAST8_MAX = UCHAR_MAX;
+export const int_fast16_t INT_FAST16_MIN = LONG_MIN;
+export const int_fast16_t INT_FAST16_MAX = LONG_MAX;
+export const uint_fast16_t UINT_FAST16_MAX = ULONG_MAX;
+export const int_fast32_t INT_FAST32_MIN = LONG_MIN;
+export const int_fast32_t INT_FAST32_MAX = LONG_MAX;
+export const uint_fast32_t UINT_FAST32_MAX = ULONG_MAX;
+export const int_fast64_t INT_FAST64_MIN = LONG_MIN;
+export const int_fast64_t INT_FAST64_MAX = LONG_MAX;
+export const uint_fast64_t UINT_FAST64_MAX = ULONG_MAX;
+
+export const intptr_t INTPTR_MIN = LONG_MIN;
+export const intptr_t INTPTR_MAX = LONG_MAX;
+export const uintptr_t UINTPTR_MAX = ULONG_MAX;
+export const intmax_t INTMAX_MIN = LONG_MIN;
+export const intmax_t INTMAX_MAX = LONG_MAX;
+export const uintmax_t UINTMAX_MAX = ULONG_MAX;
+
+export const ptrdiff_t PTRDIFF_MIN = LONG_MIN;
+export const ptrdiff_t PTRDIFF_MAX = LONG_MAX;
+export const size_t SIZE_MAX = ULONG_MAX;
+export const int SIG_ATOMIC_MIN = INT_MIN;
+export const int SIG_ATOMIC_MAX = INT_MAX;
+export const wchar_t WCHAR_MIN = INT_MIN;
+export const wchar_t WCHAR_MAX = INT_MAX;
+export const int WINT_MIN = INT_MIN;
+export const int WINT_MAX = INT_MAX;
+
+/* ---- <float.h> ----
+ *
+ * MIN is the smallest normal number and TRUE_MIN the smallest of all,
+ * EPSILON what 1 and the next number differ by, DIG the decimal digits that
+ * any number can keep, and DECIMAL_DIG those that tell any two apart. */
+export const int FLT_RADIX = 2;
+export const int FLT_ROUNDS = 1;              /* to the nearest */
+export const int FLT_EVAL_METHOD = 0;         /* in the type that is written */
+export const int DECIMAL_DIG = 17;
+
+export const int FLT_MANT_DIG = 24;
+export const int FLT_DIG = 6;
+export const int FLT_DECIMAL_DIG = 9;
+export const int FLT_MIN_EXP = -125;
+export const int FLT_MIN_10_EXP = -37;
+export const int FLT_MAX_EXP = 128;
+export const int FLT_MAX_10_EXP = 38;
+export const float FLT_MAX = 3.40282346638528859812e+38F;
+export const float FLT_EPSILON = 1.19209289550781250000e-7F;
+export const float FLT_MIN = 1.17549435082228750797e-38F;
+export const float FLT_TRUE_MIN = 1.40129846432481707092e-45F;
+
+export const int DBL_MANT_DIG = 53;
+export const int DBL_DIG = 15;
+export const int DBL_DECIMAL_DIG = 17;
+export const int DBL_MIN_EXP = -1021;
+export const int DBL_MIN_10_EXP = -307;
+export const int DBL_MAX_EXP = 1024;
+export const int DBL_MAX_10_EXP = 308;
+export const double DBL_MAX = 1.79769313486231570815e+308;
+export const double DBL_EPSILON = 2.22044604925031308085e-16;
+export const double DBL_MIN = 2.22507385850720138309e-308;
+export const double DBL_TRUE_MIN = 4.94065645841246544177e-324;

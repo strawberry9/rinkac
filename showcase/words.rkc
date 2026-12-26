@@ -1,0 +1,135 @@
+/* Words
+ *
+ * Shows: memory by hand, as in C.  The program counts the words of its input
+ * in a hash table.  Each word is one block from malloc, with its text in an
+ * array at the end that is as long as it needs to be.  The pointers are
+ * sorted by qsort, which takes any function of the right type.  What
+ * main has to free is said by defer where it comes into being.
+ *
+ *     rinkac --run words.rkc [NUMBER] <words.in
+ */
+import std;
+
+typedef struct Word Word;
+struct Word
+{
+    Word *next;                   /* with the same hash */
+    unsigned count;
+    char text[];             /* the rest of the block */
+};
+
+const unsigned BUCKETS = 64;
+
+Word *buckets[BUCKETS];
+size_t size;
+
+/* FNV-1a */
+unsigned hash(const char *s)
+{
+    unsigned h = 2166136261;
+
+    for (; *s; s++)
+        h = (h ^ *s) * 16777619;
+    return h;
+}
+
+void count_word(const char *text)
+{
+    Word **bucket = &buckets[hash(text) % BUCKETS];
+    Word *w;
+
+    for (w = *bucket; w; w = w->next)
+        if (strcmp(w->text, text) == 0)
+        {
+            w->count++;
+            return;
+        }
+    w = malloc(sizeof *w + strlen(text) + 1);
+    if (!w)
+        fail();
+    w->count = 1;
+    strcpy(w->text, text);
+    w->next = *bucket;
+    *bucket = w;
+    size++;
+}
+
+/* An array of all words, for the caller to free. */
+Word **all_words(size_t *n)
+{
+    Word **list = malloc((size + 1) * sizeof *list);
+
+    if (!list)
+        fail();
+    *n = 0;
+    for (unsigned i = 0; i < BUCKETS; i++)
+        for (Word *w = buckets[i]; w; w = w->next)
+            list[(*n)++] = w;
+    return list;
+}
+
+void clear(void)
+{
+    for (unsigned i = 0; i < BUCKETS; i++)
+        while (buckets[i])
+        {
+            Word *w = buckets[i];
+
+            buckets[i] = w->next;
+            free(w);
+        }
+    size = 0;
+}
+
+noreturn void fail(void)
+{
+    fprintf(stderr, "words: out of memory\n");
+    exit(EXIT_FAILURE);
+}
+
+const size_t LONGEST = 40;             /* longer words are cut */
+
+/* Read a word in small letters; returns its length, 0 at the end. */
+size_t read_word(char word[LONGEST + 1])
+{
+    size_t n = 0;
+    int c;
+
+    while ((c = getchar()) != EOF && !isalpha(c)) {}
+    for (; c != EOF && (isalpha(c) || c == '\''); c = getchar())
+        if (n < LONGEST)
+            word[n++] = (char)tolower(c);
+    word[n] = 0;
+    return n;
+}
+
+/* The most frequent first, equal ones in the order of the alphabet. */
+int by_count(const void *a, const void *b)
+{
+    const Word *v = *(const Word *const *)a, *w = *(const Word *const *)b;
+
+    if (v->count != w->count)
+        return v->count < w->count ? 1 : -1;
+    return strcmp(v->text, w->text);
+}
+
+void main(int argc, char **argv)
+{
+    const char *const bar = "########################################";
+    char word[LONGEST + 1];
+    size_t shown = argc > 1 ? strtoul(argv[1], NULL, 10) : 8;
+    size_t total = 0, different;
+
+    defer clear();
+    for (; read_word(word); total++)
+        count_word(word);
+
+    Word **words = all_words(&different);
+
+    defer free(words);
+    qsort(words, different, sizeof *words, by_count);
+    printf("%v words, %v different\n", total, different);
+    for (size_t i = 0; i < different && i < shown; i++)
+        printf("%4v  %-10v %.*s\n", words[i]->count, words[i]->text,
+               words[i]->count, bar);
+}

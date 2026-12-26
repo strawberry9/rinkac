@@ -1,0 +1,90 @@
+; The program that lisp.rkc runs.
+
+(define (fact n)
+  (if (= n 0) 1 (* n (fact (- n 1)))))
+(display "20! = ") (display (fact 20)) (newline)
+
+(define (fib n)
+  (if (< n 2) n (+ (fib (- n 1)) (fib (- n 2)))))
+(display "fib(20) = ") (display (fib 20)) (newline)
+
+; lists
+(define (range from to)
+  (if (< from to) (cons from (range (+ from 1) to)) '()))
+(define (map f l)
+  (if (null? l) '() (cons (f (car l)) (map f (cdr l)))))
+(define (filter keep? l)
+  (cond ((null? l) '())
+        ((keep? (car l)) (cons (car l) (filter keep? (cdr l))))
+        (else (filter keep? (cdr l)))))
+(define (fold f start l)
+  (if (null? l) start (fold f (f start (car l)) (cdr l))))
+(define (length l) (fold (lambda (n x) (+ n 1)) 0 l))
+
+(display "squares: ")
+(display (map (lambda (x) (* x x)) (range 1 11)))
+(newline)
+
+(define (prime? n)
+  (define (no-divisor? d)
+    (cond ((< n (* d d)) #t)
+          ((= (remainder n d) 0) #f)
+          (else (no-divisor? (+ d 1)))))
+  (and (< 1 n) (no-divisor? 2)))
+(display "primes: ")
+(display (filter prime? (range 1 60)))
+(newline)
+
+; a function remembers where it was made
+(define (counter)
+  (let ((n 0))
+    (lambda () (set! n (+ n 1)) n)))
+(define first (counter))
+(define second (counter))
+(first) (first) (second)
+(display "counters: ")
+(display (list (first) (second)))
+(newline)
+
+; eight queens: in how many ways?
+(define (safe? column others distance)
+  (or (null? others)
+      (and (if (= (car others) column) #f #t)
+           (if (= (car others) (+ column distance)) #f #t)
+           (if (= (car others) (- column distance)) #f #t)
+           (safe? column (cdr others) (+ distance 1)))))
+(define (queens size)
+  (define (place row columns)
+    (if (= row size)
+        1
+        (fold (lambda (sum column)
+                (if (safe? column columns 1)
+                    (+ sum (place (+ row 1) (cons column columns)))
+                    sum))
+              0
+              (range 0 size))))
+  (place 0 '()))
+(display "queens: ") (display (queens 8)) (newline)
+
+; a call in the last place is a jump: this needs no stack, and every round
+; leaves cells behind that the collector takes back
+(define (sum-to n sum)
+  (if (= n 0) sum (sum-to (- n 1) (+ sum n))))
+(display "1 + ... + 200000 = ") (display (sum-to 200000 0)) (newline)
+
+; lists that are dropped again
+(define (churn times)
+  (if (= times 0)
+      'done
+      (begin (length (range 0 1000)) (churn (- times 1)))))
+(display "churn: ") (display (churn 100)) (newline)
+
+; what goes wrong is said, and the program goes on
+(car 5)
+(display (fact 30))
+(nothing-of-the-kind 1 2)
+((lambda (a b) a) 1)
+(define (forever n) (+ 1 (forever n)))
+(forever 1)
+(display (quotient 7 0))
+(display "still here") (newline)

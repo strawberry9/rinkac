@@ -1,0 +1,132 @@
+/* std::posix::fs::directories - making, removing and reading directories */
+import std;
+import std::runtime::sys;
+
+/* What is in d_type; some file systems only say DT_UNKNOWN. */
+export const char DT_UNKNOWN = 0, DT_FIFO = 1, DT_CHR = 2, DT_DIR = 4,
+    DT_BLK = 6, DT_REG = 8, DT_LNK = 10, DT_SOCK = 12;
+
+export struct dirent
+{
+    unsigned long d_ino;
+    long off;
+    unsigned short reclen;
+    char d_type;
+    char d_name[256];
+};
+
+/* A directory that is being read.  Its members are std's own. */
+export typedef struct DIR DIR;
+struct DIR
+{
+    int fd;
+    int pos, end;               /* in buf */
+    struct dirent *entry;       /* a copy of the last one */
+    char *buf;
+};
+
+const size_t ROOM = 16384;
+
+export extern int mkdir(const char *path, unsigned mode)
+{
+    return (int)sysret(sys2(SYS_MKDIR, (long)path, mode));
+}
+export extern int rmdir(const char *path)
+{
+    return (int)sysret(sys1(SYS_RMDIR, (long)path));
+}
+export extern int chdir(const char *path)
+{
+    return (int)sysret(sys1(SYS_CHDIR, (long)path));
+}
+
+/* The current directory, in the n bytes at `to`, or else on the heap. */
+export extern char *getcwd(char *to, size_t n)
+{
+    char path[4096];
+
+    if (!to)
+        return getcwd(path, sizeof path) ? strdup(path) : NULL;
+    return sysret(sys2(SYS_GETCWD, (long)to, (long)n)) < 0 ? NULL : to;
+}
+
+export extern nodiscard DIR *opendir(const char *path)
+{
+    DIR *d;
+    int fd;
+
+    fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return NULL;
+    d = fdopendir(fd);
+    if (!d)
+        close(fd);
+    return d;
+}
+
+/* The same for a descriptor that is open already.  closedir closes it. */
+export extern nodiscard DIR *fdopendir(int fd)
+{
+    struct stat s;
+    DIR *d;
+
+    if (fstat(fd, &s) < 0)
+        return NULL;
+    if (!S_ISDIR(s.st_mode))
+    {
+        errno = ENOTDIR;
+        return NULL;
+    }
+    d = malloc(sizeof *d + sizeof(struct dirent) + ROOM);
+    if (!d || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
+    {
+        free(d);
+        return NULL;
+    }
+    d->fd = fd;
+    d->pos = d->end = 0;
+    d->entry = (struct dirent *)(d + 1);
+    d->buf = (char *)(d->entry + 1);
+    return d;
+}
+
+/* The next entry, good until the one after it; NULL at the end.  They come
+ * in no particular order, "." and ".." among them. */
+export extern struct dirent *readdir(DIR *d)
+{
+    struct dirent *e;
+    long n;
+
+    if (d->pos >= d->end)
+    {
+        n = sysret(sys3(SYS_GETDENTS64, d->fd, (long)d->buf, ROOM));
+        if (n <= 0)
+            return NULL;
+        d->pos = 0;
+        d->end = (int)n;
+    }
+    e = (struct dirent *)(d->buf + d->pos);
+    d->pos += e->reclen;
+    memcpy(d->entry, e, e->reclen);
+    return d->entry;
+}
+
+/* The descriptor of the directory, for openat and unlinkat. */
+export extern int dirfd(DIR *d)
+{
+    return d->fd;
+}
+
+export extern void rewinddir(DIR *d)
+{
+    sys3(SYS_LSEEK, d->fd, 0, SEEK_SET);
+    d->pos = d->end = 0;
+}
+
+export extern int closedir(DIR *d)
+{
+    int fd = d->fd;
+
+    free(d);
+    return close(fd);
+}

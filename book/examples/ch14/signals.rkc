@@ -1,0 +1,24 @@
+// A program that finishes its work when it is asked to stop.
+import std;
+
+volatile sig_atomic_t stop;
+
+void on_interrupt(int signal)
+{
+    stop = signal;
+}
+
+int main(void)
+{
+    int done = 0;
+
+    signal(SIGINT, on_interrupt);
+    while (!stop)
+    {
+        done++;
+        if (done == 3)
+            raise(SIGINT);            // as if the user had pressed Ctrl-C
+    }
+    printf("interrupted by signal %v after %v rounds; closing the files and leaving\n", (int)stop, done);
+    return 0;
+}

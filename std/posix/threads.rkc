@@ -1,0 +1,230 @@
+/* std::posix::threads - threads, and how they wait for each other
+ *
+ * These are the functions of POSIX.  They return 0 or an error of
+ * std::posix::errors, and leave errno alone.  An object of any of the types
+ * that is all zero is ready for use: a mutex that nobody has locked, for
+ * example. */
+import std;
+import std::runtime::sys;
+import std::runtime::locks;
+import std::stdc::memory::thread_ends;
+import std::stdc::memory::threads_begin;
+
+export module mutexes "threads/mutexes.rkc";
+export module semaphores "threads/semaphores.rkc";
+export module rwlocks "threads/rwlocks.rkc";
+export module keys "threads/keys.rkc";
+export module attributes "threads/attributes.rkc";
+export import std::posix::threads::mutexes;
+export import std::posix::threads::semaphores;
+export import std::posix::threads::rwlocks;
+export import std::posix::threads::keys;
+export import std::posix::threads::attributes;
+
+/* A thread, by the address in its register fs. */
+export typedef unsigned long pthread_t;
+
+/* In front of it are the thread's own objects, the thread-local ones, and in
+ * front of these its stack, all in one mapping.  asm/start.s makes one for
+ * the first thread, in which everything else is zero. */
+typedef struct
+{
+    void *self;               /* where the processor finds it */
+    void *(*run)(void *);
+    void *arg, *result;
+    int tid;                  /* the system makes it 0 when the thread ends */
+    int state;
+    char *map;
+    size_t size;
+} Thread;
+static_assert(sizeof(Thread) <= 128);
+
+enum { JOINABLE, DETACHED, ENDED };
+
+/* The guard is wider than a page: a function whose own objects take more
+ * than that would step over it into what lies below. */
+const size_t STACK = 8 * 1024 * 1024, GUARD = 65536;
+
+/* Below the guard of its stack, a thread has a second one for signals: what
+ * says that the first is full needs room to say it (std/runtime/faults.rkc). */
+const size_t SIGNALS = 32768;
+
+typedef struct
+{
+    void *base;
+    int flags;
+    size_t size;
+} SignalStack;
+
+int others;                   /* threads besides one */
+
+void (*keys_end)(void);                /* threads/keys.rkc has something to do at the
+                               * end of a thread */
+
+/* from the linker: the addresses are the values */
+extern char __tls_image[], __tls_image_size[], __tls_size[], __tls_align[];
+
+/* asm/clone.s */
+extern long __clone(long flags, void *stack, int *tid, void *thread);
+extern noreturn void __unmap_and_exit(void *map, size_t size);
+
+Thread *current(void)
+{
+    return this_thread();
+}
+
+/* Run `run(arg)` in a new thread.  *to becomes its name; attr may be NULL. */
+export extern int pthread_create(pthread_t *to, const pthread_attr_t *attr,
+                                void *(*run)(void *), void *arg)
+{
+    size_t stack = attr && attr->stack_size ? attr->stack_size : STACK;
+    size_t own = (size_t)__tls_size, align = (size_t)__tls_align;
+    size_t size = SIGNALS + GUARD + stack + own + align + sizeof(Thread);
+    Thread *t;
+    char *map;
+    long r;
+
+    size = (size + GUARD - 1) & -GUARD;
+    /* PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE */
+    r = sys6(SYS_MMAP, 0, (long)size, 0, 0x4022, -1, 0);
+    if (r < 0)
+        return EAGAIN;
+    map = (char *)r;
+    if (sys3(SYS_MPROTECT, r, (long)SIGNALS, 3) < 0
+        || sys3(SYS_MPROTECT, r + (long)(SIGNALS + GUARD),
+                (long)(size - SIGNALS - GUARD), 3) < 0)
+    {
+        sys2(SYS_MUNMAP, r, (long)size);
+        return EAGAIN;
+    }
+    t = (Thread *)((size_t)(map + size - sizeof(Thread)) & -align);
+    memcpy((char *)t - own, __tls_image, (size_t)__tls_image_size);
+    t->self = t;
+    t->run = run;
+    t->arg = arg;
+    t->state = attr ? attr->state : JOINABLE;
+    t->map = map;
+    t->size = size;
+    threads_begin();
+    threaded = true;
+    atomic_fetch_add(&others, 1);
+    /* CLONE_VM, _FS, _FILES, _SIGHAND, _THREAD, _SYSVSEM, _SETTLS,
+     * _PARENT_SETTID and _CHILD_CLEARTID */
+    r = __clone(0x3d0f00, (void *)(((size_t)t - own) & -16), &t->tid, t);
+    if (r < 0)
+    {
+        atomic_fetch_sub(&others, 1);
+        sys2(SYS_MUNMAP, (long)map, (long)size);
+        return EAGAIN;
+    }
+    *to = (pthread_t)t;
+    return 0;
+}
+
+extern noreturn void __thread_begins(Thread *t)
+{
+    SignalStack signals = { t->map, 0, SIGNALS };
+
+    sys2(SYS_SIGALTSTACK, (long)&signals, 0);
+    pthread_exit((*t->run)(t->arg));
+}
+
+/* End this thread.  The program ends with its last thread, or when main
+ * returns or any thread calls exit. */
+export extern noreturn void pthread_exit(void *result)
+{
+    Thread *t = current();
+    int state = JOINABLE;
+    unsigned long all = ~0;
+    void (*end)(void) = atomic_load(&keys_end);
+
+    if (end)
+        end();
+    if (atomic_fetch_sub(&others, 1) == 0)
+        exit(0);
+    thread_ends();                    /* the heap gets what it kept */
+    t->result = result;
+    /* no signal can use the stack any more */
+    sys4(SYS_SIGPROCMASK, 0, (long)&all, 0, 8);
+    if (t->map && !atomic_compare_exchange_strong(&t->state, &state, ENDED))
+    {
+        /* nobody will ask, not even the system, for t->tid */
+        sys1(SYS_SET_TID_ADDRESS, 0);
+        __unmap_and_exit(t->map, t->size);
+    }
+    for (;;)
+        sys1(SYS_EXIT, 0);
+}
+
+/* Wait until a thread has ended, and get its result, unless `result` is
+ * NULL.  This has to be done once for each thread that isn't detached. */
+export extern int pthread_join(pthread_t thread, void **result)
+{
+    Thread *t = (Thread *)thread;
+    int tid;
+
+    if (t == current())
+        return EDEADLK;
+    if (atomic_load(&t->state) == DETACHED)
+        return EINVAL;
+    while ((tid = atomic_load(&t->tid)) != 0)
+        /* the system wakes every process that could wait for it */
+        sys4(SYS_FUTEX, (long)&t->tid, 0, tid, 0);
+    if (result)
+        *result = t->result;
+    if (t->map)
+        sys2(SYS_MUNMAP, (long)t->map, (long)t->size);
+    return 0;
+}
+
+/* Let a thread clean up after itself.  Nobody can wait for it then. */
+export extern int pthread_detach(pthread_t thread)
+{
+    Thread *t = (Thread *)thread;
+    int state = JOINABLE;
+
+    if (atomic_compare_exchange_strong(&t->state, &state, DETACHED))
+        return 0;
+    return state == ENDED ? pthread_join(thread, NULL) : EINVAL;
+}
+
+export extern pthread_t pthread_self(void)
+{
+    return (pthread_t)current();
+}
+export extern int pthread_equal(pthread_t a, pthread_t b)
+{
+    return a == b;
+}
+
+/* Send a signal to one thread of this process; 0 only asks if it is there. */
+export extern int pthread_kill(pthread_t thread, int sig)
+{
+    Thread *t = (Thread *)thread;
+    long pid = sys0(SYS_GETPID), tid;
+
+    if (t == current())
+        tid = sys0(SYS_GETTID);
+    else
+        tid = t->map ? atomic_load(&t->tid) : pid;    /* the first one */
+    return tid ? -(int)sys3(SYS_TGKILL, pid, tid, sig) : ESRCH;
+}
+
+/* sigprocmask for this thread: a new one begins with those of the thread that
+ * makes it. */
+export extern int pthread_sigmask(int how, const sigset_t *set,
+                                 sigset_t *old)
+{
+    int before = errno, why = 0;
+
+    if (sigprocmask(how, set, old) < 0)
+        why = errno;
+    errno = before;
+    return why;
+}
+
+/* Let other threads run. */
+export extern int sched_yield(void)
+{
+    return (int)sysret(sys0(SYS_SCHED_YIELD));
+}

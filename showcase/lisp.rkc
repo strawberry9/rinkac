@@ -1,0 +1,766 @@
+/* Showcase: a language inside the language.
+ *
+ * An interpreter for a small Lisp, which runs the program on its standard
+ * input.  It has functions that remember where they were made, calls in the
+ * last place of a function that need no stack, and a store that takes back
+ * what the program no longer reaches.
+ *
+ * Shows: a value in one word, which is a number, one of a few constants or
+ * the address of a cell, told apart by its lowest bits; a collector that
+ * finds what is in use by reading the stack itself, word for word, after
+ * setjmp has put the registers there; longjmp out of an error at any depth;
+ * __int128 to notice a product that does not fit; a constant table of functions.
+ */
+import std;
+
+/* ------------------------------------------------------------------ values */
+
+/* A number has its lowest bit set, and the number above it.  A cell's
+ * address is a multiple of 8.  The rest are these. */
+typedef size_t Value;
+
+const Value NIL = 2, TRUE = 6, FALSE = 10, NOTHING = 14, UNBOUND = 18;
+
+typedef enum { FREE, PAIR, SYMBOL, TEXT, CLOSURE, PRIMITIVE } Kind;
+
+/* PAIR: first and rest.  SYMBOL and TEXT: the characters, from malloc, and
+ * for a symbol its value outside of all functions.  CLOSURE: parameters and
+ * body, and the environment it was made in.  PRIMITIVE: its number. */
+typedef struct
+{
+    Kind kind;
+    bool marked;
+    Value a, b;
+} Cell;
+
+const size_t CELLS = 20000;
+const int DEEPEST = 3000;
+
+Cell heap[CELLS];
+Value unused = NIL;                   /* the free cells, linked by b */
+unsigned long made, collections, taken_back;
+size_t *stack_base;
+jmp_buf top;
+char message[200];
+int depth;
+
+Value number(long n)
+{
+    return (Value)n << 1 | 1;
+}
+
+bool is_number(Value v)
+{
+    return (v & 1) != 0;
+}
+
+long value_of(Value v)
+{
+    return (long)v >> 1;
+}
+
+bool is(Value v, Kind kind)
+{
+    return (v & 7) == 0 && ((Cell *)v)->kind == kind;
+}
+
+noreturn void fail(Format format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    vsnprintf(message, sizeof message, format, ap);
+    va_end(ap);
+    longjmp(top, 1);
+}
+
+/* ------------------------------------------------------------------- store */
+
+void mark(Value v)
+{
+    for (;;)
+    {
+        /* Any word may come here: one that points into a cell means it. */
+        if (v < (size_t)&heap[0] || v >= (size_t)&heap[CELLS - 1] + sizeof(Cell))
+            return;
+
+        Cell *c = &heap[(v - (size_t)&heap[0]) / sizeof(Cell)];
+
+        if (c->marked || c->kind == FREE)
+            return;
+        c->marked = true;
+        if (c->kind == PAIR || c->kind == CLOSURE)
+            mark(c->a);
+        else if (c->kind != SYMBOL)
+            return;
+        v = c->b;
+    }
+}
+
+Value symbols[1024];
+
+void mark_all(const size_t *stack)
+{
+    for (; stack < stack_base; stack++)
+        mark(*stack);
+    for (size_t i = 0; i < len(symbols); i++)
+        mark(symbols[i]);
+}
+
+/* Take back the cells without a mark. */
+void sweep(void)
+{
+    for (size_t i = 0; i < CELLS; i++)
+    {
+        Cell *c = &heap[i];
+
+        if (c->marked)
+        {
+            c->marked = false;
+            continue;
+        }
+        if (c->kind == FREE)
+            continue;
+        if (c->kind == TEXT)
+            free((void *)c->a);
+        c->kind = FREE;
+        c->b = unused;
+        unused = (Value)c;
+        taken_back++;
+    }
+}
+
+void collect(void)
+{
+    jmp_buf registers;
+
+    /* What is in use is what the program can still reach: from the symbols,
+     * and from the variables of the functions that are running.  Those are
+     * on the stack, or in registers, which setjmp writes down.  (std's does
+     * so as they are.  With -glibc, two of them are written in a form that
+     * only longjmp can read, and a value kept nowhere else would be lost.) */
+    setjmp(registers);
+    mark_all((size_t *)&registers);
+    sweep();
+    collections++;
+}
+
+Value new_cell(Kind kind, Value a, Value b)
+{
+    Cell *c;
+
+    if (unused == NIL)
+        collect();
+    if (unused == NIL)
+        fail("the store is full");
+    c = (Cell *)unused;
+    unused = c->b;
+    c->kind = kind;
+    c->a = a;
+    c->b = b;
+    made++;
+    return (Value)c;
+}
+
+Value pair(Value first, Value rest)
+{
+    return new_cell(PAIR, first, rest);
+}
+
+Value first(Value v)
+{
+    if (!is(v, PAIR))
+        fail("car: not a pair");
+    return ((Cell *)v)->a;
+}
+
+Value rest(Value v)
+{
+    if (!is(v, PAIR))
+        fail("cdr: not a pair");
+    return ((Cell *)v)->b;
+}
+
+const char *name_of(Value symbol)
+{
+    return (const char *)((Cell *)symbol)->a;
+}
+
+/* The symbol of a name: there is one for all its uses. */
+Value symbol(const char[] name)
+{
+    size_t h = 5381;
+
+    for (size_t i = 0; i < len(name); i++)
+        h = h * 33 ^ name[i];
+    for (;; h++)
+    {
+        Value *at = &symbols[h % len(symbols)];
+
+        if (*at == 0)
+        {
+            *at = new_cell(SYMBOL, (Value)new_string(name), UNBOUND);
+            return *at;
+        }
+        if (slice_equal(string_slice(name_of(*at)), name))
+            return *at;
+    }
+}
+
+/* ------------------------------------------------------------------ reader */
+
+const char *text;                       /* what is left of the program */
+
+void skip_blanks(void)
+{
+    for (;;)
+    {
+        while (isspace(*text))
+            text++;
+        if (*text != ';')
+            return;
+        while (*text && *text != '\n')
+            text++;
+    }
+}
+
+bool is_delimiter(char c)
+{
+    return c == 0 || isspace(c) || c == '(' || c == ')' || c == ';';
+}
+
+Value s_quote, s_if, s_define, s_set, s_lambda, s_begin, s_let, s_cond, s_else,
+      s_and, s_or;
+
+Value read(void)
+{
+    const char *start;
+    char *copy;
+
+    skip_blanks();
+    start = text;
+    if (*text == 0)
+        fail("the program ends in the middle of an expression");
+    if (*text == '(')
+    {
+        Value list = NIL, last = NIL;
+
+        for (text++;;)
+        {
+            skip_blanks();
+            if (*text == ')')
+                break;
+
+            Value one = pair(read(), NIL);
+
+            if (last == NIL)
+                list = one;
+            else
+                ((Cell *)last)->b = one;
+            last = one;
+        }
+        text++;
+        return list;
+    }
+    if (*text == ')')
+    {
+        text++;
+        fail("a ) too many");
+    }
+    if (*text == '\'')
+    {
+        text++;
+        return pair(s_quote, pair(read(), NIL));
+    }
+    if (*text == '"')
+    {
+        for (text++; *text && *text != '"'; text++)
+        {}
+        copy = new_string(start[1..text - start]);
+        if (*text)
+            text++;
+        return new_cell(TEXT, (Value)copy, NIL);
+    }
+    while (!is_delimiter(*text))
+        text++;
+    if (isdigit(start[0]) || (start[0] == '-' && isdigit(start[1])))
+    {
+        long n;
+
+        if (!parse_long(start[0..text - start], &n)
+            || n > value_of(~(Value)0 >> 1)
+            || n < -value_of(~(Value)0 >> 1))
+            fail("not a number that fits: %.*s", (int)(text - start), start);
+        return number(n);
+    }
+    if (text - start == 2 && start[0] == '#')
+        return start[1] == 't' ? TRUE : FALSE;
+    return symbol(start[0..text - start]);
+}
+
+/* ------------------------------------------------------------------ writer */
+
+void show(Value v)
+{
+    if (is_number(v))
+        printf("%v", value_of(v));
+    else if (v == NIL)
+        printf("()");
+    else if (v == TRUE || v == FALSE)
+        printf("%s", v == TRUE ? "#t" : "#f");
+    else if (v == NOTHING || v == UNBOUND)
+    {}
+    else if (is(v, SYMBOL) || is(v, TEXT))
+        printf("%s", name_of(v));
+    else if (is(v, PAIR))
+    {
+        printf("(");
+        for (;;)
+        {
+            show(first(v));
+            v = rest(v);
+            if (!is(v, PAIR))
+                break;
+            printf(" ");
+        }
+        if (v != NIL)
+        {
+            printf(" . ");
+            show(v);
+        }
+        printf(")");
+    }
+    else
+        printf("#<function>");
+}
+
+/* -------------------------------------------------------------- primitives */
+
+void arguments(Value args, const char *name, Value *a, Value *b)
+{
+    *a = first(args);
+    if (b)
+    {
+        *b = first(rest(args));
+        args = rest(args);
+    }
+    if (rest(args) != NIL)
+        fail("%s: too many arguments", name);
+}
+
+void numbers(Value args, const char *name, long *a, long *b)
+{
+    Value x, y;
+
+    arguments(args, name, &x, &y);
+    if (!is_number(x) || !is_number(y))
+        fail("%s: not a number", name);
+    *a = value_of(x);
+    *b = value_of(y);
+}
+
+/* A number has 63 bits, so a sum fits a long, and a product an __int128. */
+Value fitting(__int128 n)
+{
+    if (n > value_of(~(Value)0 >> 1) || n < -value_of(~(Value)0 >> 1))
+        fail("the number is too large");
+    return number((long)n);
+}
+
+Value add(Value args)
+{
+    long a, b;
+
+    numbers(args, "+", &a, &b);
+    return fitting(a + b);
+}
+
+Value subtract(Value args)
+{
+    long a, b;
+
+    numbers(args, "-", &a, &b);
+    return fitting(a - b);
+}
+
+Value multiply(Value args)
+{
+    long a, b;
+
+    numbers(args, "*", &a, &b);
+    return fitting((__int128)a * b);
+}
+
+Value quotient(Value args)
+{
+    long a, b;
+
+    numbers(args, "quotient", &a, &b);
+    if (b == 0)
+        fail("quotient: division by zero");
+    return number(a / b);
+}
+
+Value remainder(Value args)
+{
+    long a, b;
+
+    numbers(args, "remainder", &a, &b);
+    if (b == 0)
+        fail("remainder: division by zero");
+    return number(a % b);
+}
+
+Value equal(Value args)
+{
+    long a, b;
+
+    numbers(args, "=", &a, &b);
+    return a == b ? TRUE : FALSE;
+}
+
+Value less(Value args)
+{
+    long a, b;
+
+    numbers(args, "<", &a, &b);
+    return a < b ? TRUE : FALSE;
+}
+
+Value same(Value args)
+{
+    Value a, b;
+
+    arguments(args, "eq?", &a, &b);
+    return a == b ? TRUE : FALSE;
+}
+
+Value cons(Value args)
+{
+    Value a, b;
+
+    arguments(args, "cons", &a, &b);
+    return pair(a, b);
+}
+
+Value car(Value args)
+{
+    Value a;
+
+    arguments(args, "car", &a, NULL);
+    return first(a);
+}
+
+Value cdr(Value args)
+{
+    Value a;
+
+    arguments(args, "cdr", &a, NULL);
+    return rest(a);
+}
+
+Value is_null(Value args)
+{
+    Value a;
+
+    arguments(args, "null?", &a, NULL);
+    return a == NIL ? TRUE : FALSE;
+}
+
+Value is_pair(Value args)
+{
+    Value a;
+
+    arguments(args, "pair?", &a, NULL);
+    return is(a, PAIR) ? TRUE : FALSE;
+}
+
+Value list(Value args)
+{
+    return args;
+}
+
+Value display(Value args)
+{
+    Value a;
+
+    arguments(args, "display", &a, NULL);
+    show(a);
+    return NOTHING;
+}
+
+Value newline(Value args)
+{
+    if (args != NIL)
+        fail("newline: too many arguments");
+    printf("\n");
+    return NOTHING;
+}
+
+typedef struct
+{
+    const char *name;
+    Value (*run)(Value);
+} Primitive;
+
+const Primitive PRIMITIVES[] = {
+    { "+", add }, { "-", subtract }, { "*", multiply },
+    { "quotient", quotient }, { "remainder", remainder }, { "=", equal },
+    { "<", less }, { "eq?", same }, { "cons", cons }, { "car", car },
+    { "cdr", cdr }, { "null?", is_null }, { "pair?", is_pair },
+    { "list", list }, { "display", display }, { "newline", newline },
+};
+
+/* --------------------------------------------------------------- evaluator */
+
+/* An environment is a list of frames, the innermost first.  A frame is a
+ * list of pairs of a symbol and its value. */
+Value binding(Value name, Value env)
+{
+    for (; env != NIL; env = rest(env))
+        for (Value f = first(env); f != NIL; f = rest(f))
+            if (first(first(f)) == name)
+                return first(f);
+    return NIL;
+}
+
+void define(Value name, Value v, Value env)
+{
+    if (!is(name, SYMBOL))
+        fail("define: not a name");
+    if (env == NIL)
+        ((Cell *)name)->b = v;
+    else
+        ((Cell *)env)->a = pair(pair(name, v), first(env));
+}
+
+/* All expressions of a body but the last, which is returned as it is: who
+ * evaluates it in place of the own expression makes a call without end
+ * need no stack. */
+Value all_but_last(Value body, Value env)
+{
+    if (body == NIL)
+        return NOTHING;
+    for (; rest(body) != NIL; body = rest(body))
+        eval(first(body), env);
+    return first(body);
+}
+
+Value eval_each(Value list, Value env)
+{
+    Value all = NIL, last = NIL;
+
+    for (; list != NIL; list = rest(list))
+    {
+        Value one = pair(eval(first(list), env), NIL);
+
+        if (last == NIL)
+            all = one;
+        else
+            ((Cell *)last)->b = one;
+        last = one;
+    }
+    return all;
+}
+
+Value frame_of(Value names, Value values)
+{
+    Value frame = NIL;
+
+    for (; is(names, PAIR); names = rest(names), values = rest(values))
+    {
+        if (values == NIL)
+            fail("too few arguments");
+        frame = pair(pair(first(names), first(values)), frame);
+    }
+    if (names != NIL)                 /* (lambda (a . others) ...) */
+        frame = pair(pair(names, values), frame);
+    else if (values != NIL)
+        fail("too many arguments");
+    return frame;
+}
+
+Value eval(Value x, Value env)
+{
+    if (++depth > DEEPEST)
+        fail("too deep: does a function call itself without end?");
+    defer depth--;
+    for (;;)
+    {
+        if (is(x, SYMBOL))
+        {
+            Value b = binding(x, env);
+
+            if (b != NIL)
+                return rest(b);
+            if (((Cell *)x)->b == UNBOUND)
+                fail("%s has no value", name_of(x));
+            return ((Cell *)x)->b;
+        }
+        if (!is(x, PAIR))
+            return x;
+
+        Value head = first(x), more = rest(x);
+
+        if (head == s_quote)
+            return first(more);
+        if (head == s_if)
+        {
+            if (eval(first(more), env) != FALSE)
+                x = first(rest(more));
+            else if (rest(rest(more)) != NIL)
+                x = first(rest(rest(more)));
+            else
+                return NOTHING;
+            continue;
+        }
+        if (head == s_define)
+        {
+            if (is(first(more), PAIR))    /* (define (name . parameters) ...) */
+                define(first(first(more)),
+                       new_cell(CLOSURE, pair(rest(first(more)), rest(more)),
+                                env), env);
+            else
+                define(first(more), eval(first(rest(more)), env), env);
+            return NOTHING;
+        }
+        if (head == s_set)
+        {
+            Value b = binding(first(more), env);
+            Value v = eval(first(rest(more)), env);
+
+            if (b != NIL)
+                ((Cell *)b)->b = v;
+            else if (is(first(more), SYMBOL)
+                     && ((Cell *)first(more))->b != UNBOUND)
+                ((Cell *)first(more))->b = v;
+            else
+                fail("set!: no such variable");
+            return NOTHING;
+        }
+        if (head == s_lambda)
+            return new_cell(CLOSURE, more, env);
+        if (head == s_begin)
+        {
+            x = all_but_last(more, env);
+            continue;
+        }
+        if (head == s_let)
+        {
+            Value frame = NIL;
+
+            for (Value b = first(more); b != NIL; b = rest(b))
+                frame = pair(pair(first(first(b)),
+                                  eval(first(rest(first(b))), env)), frame);
+            env = pair(frame, env);
+            x = all_but_last(rest(more), env);
+            continue;
+        }
+        if (head == s_cond)
+        {
+            for (; more != NIL; more = rest(more))
+                if (first(first(more)) == s_else
+                    || eval(first(first(more)), env) != FALSE)
+                    break;
+            if (more == NIL)
+                return NOTHING;
+            x = all_but_last(rest(first(more)), env);
+            continue;
+        }
+        if (head == s_and || head == s_or)
+        {
+            Value v = head == s_and ? TRUE : FALSE;
+
+            for (; more != NIL; more = rest(more))
+            {
+                v = eval(first(more), env);
+                if ((v == FALSE) == (head == s_and))
+                    break;
+            }
+            return v;
+        }
+
+        Value f = eval(head, env);
+        Value args = eval_each(more, env);
+
+        if (is(f, PRIMITIVE))
+            return PRIMITIVES[((Cell *)f)->a].run(args);
+        if (!is(f, CLOSURE))
+            fail("not a function");
+        env = pair(frame_of(first(((Cell *)f)->a), args), ((Cell *)f)->b);
+        x = all_but_last(rest(((Cell *)f)->a), env);
+    }
+}
+
+/* -------------------------------------------------------------------- main */
+
+int run(void)
+{
+    const char *const FORMS[] = {
+        "quote", "if", "define", "set!", "lambda", "begin", "let", "cond",
+        "else", "and", "or",
+    };
+    Value *const places[] = {
+        &s_quote, &s_if, &s_define, &s_set, &s_lambda, &s_begin, &s_let,
+        &s_cond, &s_else, &s_and, &s_or,
+    };
+    Text program = { NULL };
+    int errors = 0;
+
+    if (!read_all(stdin, &program))
+    {
+        perror("lisp");
+        return 2;
+    }
+    defer text_free(&program);
+    for (size_t i = 0; i < CELLS; i++)
+    {
+        heap[i].b = unused;
+        unused = (Value)&heap[i];
+    }
+    static_assert(len(FORMS) == len(places));
+    if (setjmp(top) != 0)
+    {
+        fprintf(stderr, "lisp: %s\n", message);
+        return 2;
+    }
+    for (size_t i = 0; i < len(FORMS); i++)
+        *places[i] = symbol(string_slice(FORMS[i]));
+    for (size_t i = 0; i < len(PRIMITIVES); i++)
+    {
+        Value s = symbol(string_slice(PRIMITIVES[i].name));
+
+        ((Cell *)s)->b = new_cell(PRIMITIVE, i, NIL);
+    }
+    text = program.bytes;
+    for (;;)
+    {
+        /* An error anywhere below comes back here, and the next expression
+         * of the program is read. */
+        if (setjmp(top) != 0)
+        {
+            printf("error: %s\n", message);
+            errors++;
+            depth = 0;
+        }
+        skip_blanks();
+        if (*text == 0)
+            break;
+        eval(read(), NIL);
+    }
+    printf("\n%v cells made, of which no more than %v are in use at a time\n",
+           made, CELLS);
+    printf("the collector %s\n",
+           collections > 0 && taken_back > made / 2 ? "took most of them back"
+           : "had little to do");
+    return errors ? 1 : 0;
+}
+
+int main(void)
+{
+    size_t here;
+
+    /* Everything that run and what it calls keep is below this. */
+    stack_base = &here;
+    return run();
+}

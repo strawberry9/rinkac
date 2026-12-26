@@ -1,0 +1,33 @@
+// Computing with four numbers in one instruction.
+import std;
+
+typedef vector float Quad[4];
+typedef vector char Bytes[16];
+
+// The sum of the products of two arrays; n is a multiple of 4.
+float dot(const float *a, const float *b, size_t n)
+{
+    Quad sum = { 0 };
+
+    for (size_t i = 0; i < n; i += 4)
+        sum = sum + *(const Quad *)&a[i] * *(const Quad *)&b[i];
+    return sum[0] + sum[1] + sum[2] + sum[3];
+}
+
+// Where the character c is in the 16 bytes at p, or -1.
+int find(const char *p, char c)
+{
+    return lowest_bit((unsigned)vector_signs(*(const Bytes *)p == c));
+}
+
+int main(void)
+{
+    float a[8] = { 1, 2, 3, 4, 5, 6, 7, 8 }, b[8] = { 8, 7, 6, 5, 4, 3, 2, 1 };
+    Quad v = { -1.5f, 4.0f, 0.25f, 9.0f };
+
+    v = vector_sqrt(vector_max(v, 0.0f)) * 2.0f;
+    printf("the roots, doubled: %v %v %v %v\n", v[0], v[1], v[2], v[3]);
+    printf("the sum of the products: %v\n", dot(a, b, len(a)));
+    printf("'b' is at index %v\n", find("sixteen bytes long", 'b'));
+    return 0;
+}

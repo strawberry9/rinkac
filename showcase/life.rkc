@@ -1,0 +1,130 @@
+/* Life
+ *
+ * Shows: constants in place of macros, and structures as values.  A const
+ * object with a constant value can be the size of an array or part of a
+ * static_assert.  A Board is held, copied and passed like a number: next takes
+ * a board and returns another one. */
+import std;
+
+const int WIDTH = 8;
+const int HEIGHT = 6;
+
+const int CELLS = WIDTH * HEIGHT;
+
+typedef struct
+{
+    char cells[CELLS];
+} Board;
+
+static_assert(sizeof(Board) == CELLS, "a cell is one byte");
+
+/* A board from a picture, in which # is a living cell. */
+Board board(const char *const rows[HEIGHT])
+{
+    Board b;
+
+    for (int y = 0; y < HEIGHT; y++)
+        for (int x = 0; x < WIDTH; x++)
+            b.cells[y * WIDTH + x] = rows[y][x] == '#';
+    return b;
+}
+
+/* The edges are connected with the opposite ones. */
+bool alive(const Board *b, int x, int y)
+{
+    x = (x + WIDTH) % WIDTH;
+    y = (y + HEIGHT) % HEIGHT;
+    return b->cells[y * WIDTH + x];
+}
+
+int population(const Board *b)
+{
+    int n = 0;
+
+    for (int i = 0; i < CELLS; i++)
+        n += b->cells[i];
+    return n;
+}
+
+Board next(Board old)
+{
+    Board b;
+
+    for (int y = 0; y < HEIGHT; y++)
+        for (int x = 0; x < WIDTH; x++)
+        {
+            int n = neighbours(&old, x, y);
+
+            b.cells[y * WIDTH + x] = n == 3
+                || (n == 2 && alive(&old, x, y));
+        }
+    return b;
+}
+
+int neighbours(const Board *b, int x, int y)
+{
+    int n = 0;
+
+    for (int dy = -1; dy <= 1; dy++)
+        for (int dx = -1; dx <= 1; dx++)
+            if (dx || dy)
+                n += alive(b, x + dx, y + dy);
+    return n;
+}
+
+const int FRAMES = 6;
+
+/* All boards side by side. */
+void show(const Board boards[FRAMES], int first)
+{
+    for (int i = 0; i < FRAMES; i++)
+        printf("%-*d", WIDTH + 2, first + i);
+    printf("\n");
+    for (int y = 0; y < HEIGHT; y++)
+    {
+        for (int i = 0; i < FRAMES; i++)
+        {
+            for (int x = 0; x < WIDTH; x++)
+                putchar(alive(&boards[i], x, y) ? '#' : '.');
+            printf("%s", i < FRAMES - 1 ? "  " : "\n");
+        }
+    }
+    printf("\n");
+}
+
+void main(void)
+{
+    const char *const glider[HEIGHT] = {
+        ".#......",
+        "..#.....",
+        "###.....",
+        "........",
+        "........",
+        "........"
+    };
+    Board boards[FRAMES], start = board(glider);
+    int generation = 0;
+
+    boards[0] = start;
+    for (int row = 0; row < 2; row++)
+    {
+        for (int i = 1; i < FRAMES; i++)
+            boards[i] = next(boards[i - 1]);
+        show(boards, generation);
+        generation += FRAMES;
+        boards[0] = next(boards[FRAMES - 1]);
+    }
+
+    /* A glider takes 4 generations for a step down and to the right.  It is
+     * back after 24 steps, the least multiple of WIDTH and HEIGHT. */
+    Board b = start;
+    int period = 0;
+
+    do
+    {
+        b = next(b);
+        period++;
+    } while (memcmp(&b, &start, sizeof b) != 0);
+    printf("%v cells alive, the same board again after %v generations\n",
+           population(&b), period);
+}

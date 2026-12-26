@@ -1,0 +1,14 @@
+/* std::stdc::errors - what went wrong in a library function
+ *
+ * The compiler adds `errno`, the object that __errno_location points to. */
+export module messages "errors/messages.rkc";
+export import std::stdc::errors::messages;
+
+export const int EDOM = 33, ERANGE = 34, EILSEQ = 84;
+
+thread_local int value;
+
+extern int *__errno_location(void)
+{
+    return &value;
+}

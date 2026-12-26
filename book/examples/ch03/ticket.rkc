@@ -1,0 +1,24 @@
+// The price of a ticket depends on the age of the visitor.
+import std;
+
+int main(void)
+{
+    int age = 0, price;
+
+    printf("Age: ");
+    if (scanf("%d", &age) != 1 || age < 0)
+    {
+        printf("That is not an age.\n");
+        return 1;
+    }
+    if (age < 6)
+        price = 0;
+    else if (age < 18)
+        price = 5;
+    else if (age < 65)
+        price = 12;
+    else
+        price = 8;
+    printf("A ticket for the age of %v costs %v.\n", age, price);
+    return 0;
+}

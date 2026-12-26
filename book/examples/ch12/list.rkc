@@ -1,0 +1,70 @@
+// A list of numbers that is kept in order.
+import std;
+
+typedef struct Node Node;
+struct Node
+{
+    int value;
+    Node *next;
+};
+
+// Puts a value where it belongs.  `first` is the caller's pointer to the list.
+void insert(Node **first, int value)
+{
+    Node *n = need(sizeof *n);
+    Node **link = first;              // the pointer that will point to n
+
+    while (*link && (*link)->value < value)
+        link = &(*link)->next;
+    n->value = value;
+    n->next = *link;
+    *link = n;
+}
+
+// Takes a value out.  False if it was not there.
+bool take_out(Node **first, int value)
+{
+    Node **link = first;
+    Node *n;
+
+    while (*link && (*link)->value != value)
+        link = &(*link)->next;
+    n = *link;
+    if (!n)
+        return false;
+    *link = n->next;
+    free(n);
+    return true;
+}
+
+void print(const Node *first)
+{
+    for (const Node *n = first; n; n = n->next)
+        printf("%v -> ", n->value);
+    printf("end\n");
+}
+
+void release(Node *first)
+{
+    while (first)
+    {
+        Node *next = first->next;     // read it before the node is gone
+
+        free(first);
+        first = next;
+    }
+}
+
+int main(void)
+{
+    const int values[] = { 15, 3, 42, 8, 23 };
+    Node *list = NULL;
+
+    for (int i = 0; i < len(values); i++)
+        insert(&list, values[i]);
+    print(list);
+    printf("took out 15: %v, took out 16: %v\n", take_out(&list, 15), take_out(&list, 16));
+    print(list);
+    release(list);
+    return 0;
+}

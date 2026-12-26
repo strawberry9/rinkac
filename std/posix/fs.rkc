@@ -1,0 +1,66 @@
+/* std::posix::fs - directories, what is known about files, and temporary files
+ * whose name the program begins */
+import std;
+import std::runtime::sys;
+import std::stdc::fs::make_name;
+
+export module status "fs/status.rkc";
+export module modes "fs/modes.rkc";
+export module directories "fs/directories.rkc";
+
+export import std::posix::fs::status;
+export import std::posix::fs::modes;
+export import std::posix::fs::directories;
+
+/* the longest path that the system takes, with its 0, and the longest name in
+ * it, without one */
+export const int PATH_MAX = 4096, NAME_MAX = 255;
+
+/* Put random characters in place of the XXXXXX at the end of name. */
+int fill_in(char *name)
+{
+    char fresh[L_tmpnam];
+    size_t n = strlen(name);
+
+    if (n < 6 || strcmp(name + n - 6, "XXXXXX") != 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    make_name(fresh);
+    memcpy(name + n - 6, fresh + 6, 6);
+    return 0;
+}
+
+/* Make a new file, open to read and write.  Its name is what `name` becomes,
+ * which has to end in XXXXXX. */
+export extern int mkstemp(char *name)
+{
+    long fd;
+
+    do
+    {
+        if (fill_in(name) < 0)
+            return -1;
+        fd = sys3(SYS_OPEN, (long)name, O_RDWR | O_CREAT | O_EXCL, 0o600);
+        if (fd == -EEXIST)
+            strcpy(name + strlen(name) - 6, "XXXXXX");
+    } while (fd == -EEXIST);
+    return (int)sysret(fd);
+}
+
+/* The same for a directory. */
+export extern char *mkdtemp(char *name)
+{
+    long r;
+
+    do
+    {
+        if (fill_in(name) < 0)
+            return NULL;
+        r = sys2(SYS_MKDIR, (long)name, 0o700);
+        if (r == -EEXIST)
+            strcpy(name + strlen(name) - 6, "XXXXXX");
+    } while (r == -EEXIST);
+    return sysret(r) < 0 ? NULL : name;
+}

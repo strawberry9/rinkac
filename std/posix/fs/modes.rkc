@@ -1,0 +1,48 @@
+/* std::posix::fs::modes - what st_mode says
+ *
+ * C has macros for these.  They are not in glibc under their names, so the
+ * programs linked with that get them from libtext.a. */
+
+/* the kind of file */
+export const unsigned S_IFMT = 0o170000, S_IFSOCK = 0o140000,
+    S_IFLNK = 0o120000, S_IFREG = 0o100000, S_IFBLK = 0o060000,
+    S_IFDIR = 0o040000, S_IFCHR = 0o020000, S_IFIFO = 0o010000;
+
+/* who may do what: the owner, the group, others; 0o644 says it shorter */
+export const unsigned S_IRWXU = 0o700, S_IRUSR = 0o400, S_IWUSR = 0o200,
+    S_IXUSR = 0o100, S_IRWXG = 0o070, S_IRGRP = 0o040, S_IWGRP = 0o020,
+    S_IXGRP = 0o010, S_IRWXO = 0o007, S_IROTH = 0o004, S_IWOTH = 0o002,
+    S_IXOTH = 0o001;
+
+/* a program runs as its owner, or with its group; in a directory, only the
+ * owner of a file can remove it */
+export const unsigned S_ISUID = 0o4000, S_ISGID = 0o2000, S_ISVTX = 0o1000;
+
+export int S_ISREG(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFREG;
+}
+export int S_ISDIR(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFDIR;
+}
+export int S_ISLNK(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFLNK;
+}
+export int S_ISCHR(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFCHR;
+}
+export int S_ISBLK(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFBLK;
+}
+export int S_ISFIFO(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFIFO;
+}
+export int S_ISSOCK(unsigned mode)
+{
+    return (mode & S_IFMT) == S_IFSOCK;
+}

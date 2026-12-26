@@ -1,0 +1,40 @@
+/* std::stdc::core - the types and operations everything else uses
+ *
+ * The compiler adds the operations that no function can be:
+ *
+ *     va_start(ap, last)   va_arg(ap, type)   va_end(ap)
+ *     va_copy(to, from)
+ *     offsetof(type, member)
+ *     assert(expression) */
+import std;
+
+export typedef unsigned long size_t;
+export typedef long ptrdiff_t;
+export typedef int wchar_t;
+
+/* The integers of <stdint.h>. */
+export typedef signed char int8_t;
+export typedef short int16_t;
+export typedef int int32_t;
+export typedef long int64_t;
+export typedef unsigned char uint8_t;
+export typedef unsigned short uint16_t;
+export typedef unsigned int uint32_t;
+export typedef unsigned long uint64_t;
+export typedef long intptr_t;
+export typedef unsigned long uintptr_t;
+export typedef long intmax_t;
+export typedef unsigned long uintmax_t;
+export typedef __builtin_va_list va_list;
+
+export void *const NULL = 0;
+
+/* What assert(e) calls when e is 0. */
+extern noreturn void __assert_fail(const char *expr, const char *file, unsigned line,
+                                 const char *func)
+{
+    fprintf(stderr, "%s:%u: %s%sAssertion `%s' failed.\n", file, line,
+            func ? func : "", func ? ": " : "", expr);
+    std::runtime::bounds::__place_shown = true;
+    abort();
+}

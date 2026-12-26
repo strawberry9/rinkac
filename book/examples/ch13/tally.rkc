@@ -1,0 +1,16 @@
+// Uses a type without knowing what is in it.
+import std;
+
+module counter "tally/counter.rkc";
+
+int main(void)
+{
+    counter::Counter *visitors = counter::create(3);
+
+    for (int i = 0; i < 5; i++)
+        if (!counter::count(visitors))
+            printf("visitor %v has to wait\n", i + 1);
+    printf("%v are inside\n", counter::value(visitors));
+    counter::destroy(visitors);
+    return 0;
+}

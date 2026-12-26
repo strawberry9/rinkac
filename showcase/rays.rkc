@@ -1,0 +1,354 @@
+/* Showcase: a picture from arithmetic.
+ *
+ * A ray tracer: spheres on a chequered floor under a sun, with shadows that
+ * have soft edges, and mirrors that show mirrors.  It prints the picture in
+ * characters, and a sum of all its bytes.
+ *
+ *     rinkac -o rays rays.rkc
+ *     ./rays picture.ppm 1920 1080      the picture itself
+ *
+ * Shows: a point in space as a small structure that functions take and
+ * return as a value; threads that take their work, a row at a time, from an
+ * atomic counter; and that what the floating numbers come to is defined: the
+ * picture is the same, bit for bit, on one thread and on many, with the
+ * optimizer and without it.
+ */
+import std;
+
+typedef struct
+{
+    float x, y, z;
+} V;
+
+V v(float x, float y, float z)
+{
+    return (V){ x, y, z };
+}
+
+V plus(V a, V b)
+{
+    return v(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+V minus(V a, V b)
+{
+    return v(a.x - b.x, a.y - b.y, a.z - b.z);
+}
+
+/* each part of a with its part of b, as colours are mixed */
+V mixed(V a, V b)
+{
+    return v(a.x * b.x, a.y * b.y, a.z * b.z);
+}
+
+V times(V a, float f)
+{
+    return v(a.x * f, a.y * f, a.z * f);
+}
+
+V over(V a, float f)
+{
+    return v(a.x / f, a.y / f, a.z / f);
+}
+
+float dot(V a, V b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+V unit(V a)
+{
+    return over(a, sqrtf(dot(a, a)));
+}
+
+/* ------------------------------------------------------------------- scene */
+
+typedef struct
+{
+    V centre;
+    float radius;
+    V colour;
+    float mirror;                       /* how much of what it shows is others */
+} Sphere;
+
+const Sphere SPHERES[] = {
+    { { 0.0, 1.0, 0.0 }, 1.0, { 0.95, 0.95, 0.95 }, 0.85 },
+    { { -2.3, 0.7, 0.8 }, 0.7, { 0.9, 0.2, 0.15 }, 0.1 },
+    { { 2.1, 0.8, 0.3 }, 0.8, { 0.15, 0.35, 0.9 }, 0.35 },
+    { { -0.9, 0.35, 2.2 }, 0.35, { 0.95, 0.75, 0.1 }, 0.0 },
+    { { 1.0, 0.3, 2.5 }, 0.3, { 0.2, 0.8, 0.3 }, 0.5 },
+    { { 3.8, 1.6, -3.5 }, 1.6, { 0.8, 0.8, 0.85 }, 0.9 },
+    { { -4.5, 1.2, -2.5 }, 1.2, { 0.7, 0.3, 0.8 }, 0.2 },
+};
+const V SUN = { 0.45, 0.8, 0.4 };     /* where it is, as a direction */
+const V EYE = { 0.6, 1.9, 7.5 };
+const float NEAR = 0.001;
+const int MIRRORS = 5;                /* in a row, before it gets dark */
+
+typedef struct
+{
+    float distance;
+    V at, normal, colour;
+    float mirror;
+} Hit;
+
+/* What a ray from `from` in the direction `to`, of length 1, meets first. */
+bool first_hit(V from, V to, Hit *hit)
+{
+    const Sphere *nearest = NULL;
+    float least = 1.0e9;
+
+    for (size_t i = 0; i < len(SPHERES); i++)
+    {
+        const Sphere *s = &SPHERES[i];
+        V away = minus(from, s->centre);
+        float b = dot(away, to);
+        float c = dot(away, away) - s->radius * s->radius;
+        float under = b * b - c;
+
+        if (under < 0)
+            continue;
+
+        float root = sqrtf(under);
+        float t = -b - root > NEAR ? -b - root : -b + root;
+
+        if (t > NEAR && t < least)
+        {
+            least = t;
+            nearest = s;
+        }
+    }
+    /* the floor is where y is 0 */
+    if (to.y < 0 && -from.y / to.y > NEAR && -from.y / to.y < least)
+    {
+        float t = -from.y / to.y;
+        V at = plus(from, times(to, t));
+        bool dark = ((int)floor(at.x) + (int)floor(at.z)) & 1;
+
+        hit->distance = t;
+        hit->at = at;
+        hit->normal = v(0, 1, 0);
+        hit->colour = dark ? v(0.25, 0.25, 0.3) : v(0.9, 0.9, 0.85);
+        hit->mirror = dark ? 0.25 : 0.05;
+        return true;
+    }
+    if (!nearest)
+        return false;
+    hit->distance = least;
+    hit->at = plus(from, times(to, least));
+    hit->normal = over(minus(hit->at, nearest->centre), nearest->radius);
+    hit->colour = nearest->colour;
+    hit->mirror = nearest->mirror;
+    return true;
+}
+
+/* Numbers by chance, which are the same for the same pixel every time. */
+typedef struct
+{
+    unsigned state;
+} Dice;
+
+float roll(Dice *d)
+{
+    d->state ^= d->state << 13;
+    d->state ^= d->state >> 17;
+    d->state ^= d->state << 5;
+    return (d->state >> 8) / 16777216.0f;
+}
+
+V sky(V to)
+{
+    float up = to.y > 0 ? to.y : 0;
+    float near_sun = dot(to, unit(SUN));
+
+    near_sun = near_sun > 0.995f ? 6.0f : 0;
+    return plus(plus(times(v(0.55, 0.7, 0.95), 1 - up),
+                     times(v(0.15, 0.3, 0.75), up)),
+                v(near_sun, near_sun, near_sun));
+}
+
+V light_along(V from, V to, Dice *dice)
+{
+    V all = { 0 }, share = { 1, 1, 1 };
+
+    for (int mirrors = 0; mirrors <= MIRRORS; mirrors++)
+    {
+        Hit hit, other;
+
+        if (!first_hit(from, to, &hit))
+            return plus(all, mixed(share, sky(to)));
+
+        /* The sun is not a point: each ray looks for another part of it,
+         * and so the edge of a shadow is in shadow for some rays only. */
+        V sun = unit(plus(SUN, times(v(roll(dice) - 0.5f, roll(dice) - 0.5f,
+                                       roll(dice) - 0.5f), 0.12f)));
+        float facing = dot(hit.normal, sun);
+        float lit = facing > 0 && !first_hit(hit.at, sun, &other) ? facing : 0;
+
+        all = plus(all, times(times(mixed(share, hit.colour), 1 - hit.mirror),
+                              0.18f + 0.95f * lit));
+        if (hit.mirror == 0)
+            return all;
+        share = times(mixed(share, hit.colour), hit.mirror);
+        from = hit.at;
+        to = minus(to, times(hit.normal, 2 * dot(to, hit.normal)));
+    }
+    return all;
+}
+
+/* ----------------------------------------------------------------- picture */
+
+typedef struct
+{
+    int width, height, samples;       /* samples * samples rays for a pixel */
+    char *rgb;
+    int next_row;                     /* the threads take rows from here */
+} Picture;
+
+void pixel(const Picture *p, int x, int y, char *rgb)
+{
+    Dice dice = { (unsigned)(y * p->width + x) * 2654435761 + 1 };
+    V sum = { 0 };
+    float scale = 1.0f / p->height;
+    float part[3];
+
+    for (int i = 0; i < p->samples * p->samples; i++)
+    {
+        float sx = x + (i % p->samples + roll(&dice)) / p->samples;
+        float sy = y + ((float)(i / p->samples) + roll(&dice)) / p->samples;
+        V to = unit(v((sx - 0.5f * p->width) * scale,
+                      (0.5f * p->height - sy) * scale - 0.3f, -1.35f));
+
+        sum = plus(sum, light_along(EYE, to, &dice));
+    }
+    sum = over(sum, (float)(p->samples * p->samples));
+    part[0] = sum.x;
+    part[1] = sum.y;
+    part[2] = sum.z;
+    for (int k = 0; k < 3; k++)
+    {
+        float c = sqrtf(part[k] > 1 ? 1 : part[k]);   /* as screens want it */
+
+        rgb[k] = (char)(c * 255 + 0.5f);
+    }
+}
+
+void *worker(void *picture)
+{
+    Picture *p = picture;
+
+    for (;;)
+    {
+        int y = atomic_fetch_add(&p->next_row, 1);
+
+        if (y >= p->height)
+            return NULL;
+        for (int x = 0; x < p->width; x++)
+            pixel(p, x, y, p->rgb + 3 * (y * p->width + x));
+    }
+}
+
+/* false if a thread could not be started */
+bool render(Picture *p, int threads)
+{
+    pthread_t thread[64];
+    int started = 0;
+
+    p->next_row = 0;
+    threads = threads > len(thread) ? (int)len(thread) : threads;
+    while (started < threads - 1
+           && pthread_create(&thread[started], NULL, worker, p) == 0)
+        started++;
+    worker(p);                        /* this thread works too */
+    for (int i = 0; i < started; i++)
+        pthread_join(thread[i], NULL);
+    return started == threads - 1;
+}
+
+unsigned long sum_of(const Picture *p)
+{
+    unsigned long h = 0xcbf29ce484222325;
+
+    for (size_t i = 0; i < 3 * (size_t)p->width * (size_t)p->height; i++)
+        h = (h ^ p->rgb[i]) * 0x100000001b3;
+    return h;
+}
+
+/* the picture in characters: one for a block of pixels, by its brightness */
+void show(const Picture *p, int wide, int high)
+{
+    const char *const SHADES = " .:-=+*#%@";
+
+    for (int row = 0; row < p->height / high; row++)
+    {
+        for (int column = 0; column < p->width / wide; column++)
+        {
+            unsigned sum = 0;
+
+            for (int y = row * high; y < (row + 1) * high; y++)
+                for (int x = column * wide; x < (column + 1) * wide; x++)
+                {
+                    const char *c = p->rgb + 3 * (y * p->width + x);
+
+                    sum += 2 * c[0] + 5 * c[1] + c[2];
+                }
+            putchar(SHADES[sum * 10 / (8 * 256 * (unsigned)(wide * high))]);
+        }
+        putchar('\n');
+    }
+}
+
+int main(int argc, char **argv)
+{
+    Picture p = { 288, 192, 3 };
+    unsigned long alone;
+    FILE *to;
+
+    if (argc != 1 && argc != 4)
+    {
+        fprintf(stderr, "usage: rays [FILE.ppm WIDTH HEIGHT]\n");
+        return 2;
+    }
+    if (argc == 4)
+    {
+        p.samples = 6;
+        if (!parse_int(string_slice(argv[2]), &p.width)
+            || !parse_int(string_slice(argv[3]), &p.height)
+            || p.width < 1 || p.height < 1 || p.width > 16384 || p.height > 16384)
+        {
+            fprintf(stderr, "rays: no such size\n");
+            return 2;
+        }
+    }
+    p.rgb = malloc(3 * (size_t)p.width * (size_t)p.height);
+    if (!p.rgb)
+    {
+        fprintf(stderr, "rays: no memory\n");
+        return 1;
+    }
+    defer free(p.rgb);
+    if (argc == 4)
+    {
+        render(&p, (int)sysconf(_SC_NPROCESSORS_ONLN));
+        to = fopen(argv[1], "wb");
+        if (!to)
+        {
+            perror(argv[1]);
+            return 1;
+        }
+        fprintf(to, "P6\n%d %d\n255\n", p.width, p.height);
+        fwrite(p.rgb, 3, (size_t)p.width * (size_t)p.height, to);
+        return fclose(to) == 0 ? 0 : 1;
+    }
+
+    render(&p, 1);
+    alone = sum_of(&p);
+    show(&p, 4, 8);
+    printf("the sum of its bytes: %016lx\n", alone);
+    memset(p.rgb, 0, 3 * (size_t)p.width * (size_t)p.height);
+    if (!render(&p, 7))
+        printf("not all threads could be started\n");
+    printf("made again by seven threads: %s\n",
+           sum_of(&p) == alone ? "the same" : "ANOTHER");
+    return 0;
+}

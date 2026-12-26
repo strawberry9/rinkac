@@ -1,0 +1,41 @@
+/* std::posix::files::sets - the descriptors that select waits for
+ *
+ * C has macros for these.  They are not in glibc under their names, so the
+ * programs linked with that get them from libtext.a. */
+import std;
+
+export const int FD_SETSIZE = 1024;
+
+export typedef struct { unsigned long bits[FD_SETSIZE / 64]; } fd_set;
+
+/* In C, a descriptor that is too large is written after the end of the set. */
+void check(int fd)
+{
+    if (fd >= 0 && fd < FD_SETSIZE)
+        return;
+    fputs("a descriptor is too large for an fd_set: use poll\n", stderr);
+    abort();
+}
+
+export void FD_ZERO(fd_set *set)
+{
+    memset(set, 0, sizeof *set);
+}
+
+export void FD_SET(int fd, fd_set *set)
+{
+    check(fd);
+    set->bits[fd / 64] |= (unsigned long)1 << fd % 64;
+}
+
+export void FD_CLR(int fd, fd_set *set)
+{
+    check(fd);
+    set->bits[fd / 64] &= ~((unsigned long)1 << fd % 64);
+}
+
+export int FD_ISSET(int fd, const fd_set *set)
+{
+    check(fd);
+    return (int)(set->bits[fd / 64] >> fd % 64 & 1);
+}

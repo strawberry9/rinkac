@@ -1,0 +1,514 @@
+/* What only the compiler knows: which cases go on in the next one, and which
+ * results are not used.  It is asked until it finds no more of these. */
+import std;
+import names;
+import source;
+
+typedef struct
+{
+    Text text;
+    size_t *starts;
+    size_t count;
+} Lines;
+
+const int NOT_FOUND = 127 << 8;       /* what the shell says of a command */
+
+/* The compiler beside this program, or else the one that the shell finds. */
+const char *compiler(void)
+{
+    char path[PATH_MAX + 16];
+    ptrdiff_t n = readlink("/proc/self/exe", path, PATH_MAX);
+    char *slash;
+
+    if (n > 0)
+    {
+        path[n] = 0;
+        slash = strrchr(path, '/');
+        strcpy(slash + 1, "rinkac");
+        if (access(path, X_OK) == 0)
+            return copy(string_slice(path));
+    }
+    return "rinkac";
+}
+
+void write_quoted(Text *t, const char *s)
+{
+    text_putc(t, '\'');
+    for (; *s; s++)
+        if (*s == '\'')
+            text_puts(t, "'\\''");
+        else
+            text_putc(t, *s);
+    text_putc(t, '\'');
+}
+
+/* What the compiler says about the program.  Returns how it ended. */
+int ask(const char *root, Text *answer)
+{
+    Text command = { NULL };
+    FILE *f;
+
+    write_quoted(&command, compiler());
+    text_puts(&command, " --check -w --max-errors 0 ");
+    write_quoted(&command, root);
+    text_puts(&command, " 2>&1");
+    f = popen(command.bytes, "r");
+    text_free(&command);
+    text_clear(answer);
+    if (!f)
+        return NOT_FOUND;
+    if (!read_all(f, answer))
+        text_clear(answer);
+    return pclose(f);
+}
+
+typedef struct
+{
+    size_t line, column;               /* from 1 */
+    const char *text;                   /* NULL: what is there goes */
+    bool is_case;                     /* it goes in front of a case */
+    bool is_value;                    /* it goes in front of a sign */
+} Insert;
+
+/* Cases that something else has to be done for, such as one in a loop. */
+Map stuck;
+const char GO_ON[] = "fallthrough;";
+
+typedef struct
+{
+    Insert *all;
+    size_t count;
+    Map types;                        /* typeof_N: a Text with its type */
+    Text text;                        /* the file, for give_value */
+    const char[] *lines;
+    size_t line_count;
+} Changes;
+
+/* how lift.rkc declares a type that is not known yet */
+const char[] UNKNOWN = "typedef struct { char unknown; } typeof_";
+
+/* Write the type in place of the typeof_N that ends at line[end].  What is
+ * declared with a pointer to a function or to an array goes into the type,
+ * as in `int (*name)(int)`.  Returns where the line goes on. */
+size_t write_type(Text *new, const char[] type, const char[] line, size_t end)
+{
+    ptrdiff_t inside = slice_find(type, "(*)");
+    size_t stop = end;
+
+    if (inside < 0 || end == line.len || line[end] != ' ')
+    {
+        text_write(new, type);
+        /* `int *p`, not `int * p` */
+        return end + (type[type.len - 1] == '*' && end < line.len
+                      && line[end] == ' ');
+    }
+    for (stop = end + 1; stop < line.len && (is_letter(line[stop])
+                                             || line[stop] == '*'); stop++)
+    {
+    }
+    text_write(new, type[..(size_t)inside + 2]);
+    text_write(new, line[end + 1..stop]);
+    text_write(new, type[(size_t)inside + 2..]);
+    return stop;
+}
+
+/* Put the types in that lift.rkc asked for, and take out the questions. */
+bool name_types(const char *path, const Map *types)
+{
+    Text old = { NULL }, new = { NULL };
+    const char[] rest, line;
+    bool good;
+
+    if (!read_file(path, &old))
+        return false;
+    rest = text_slice(&old);
+    while (next_line(&rest, &line))
+    {
+        size_t done = 0;
+        bool is_gone = false;
+
+        for (size_t i = 0; i < line.len; i++)
+        {
+            size_t end = i + 7;
+            const Text *type;
+
+            if (!slice_starts(line[i..], "typeof_")
+                || (i && (isalnum(line[i - 1]) || line[i - 1] == '_')))
+                continue;
+            while (end < line.len && isdigit(line[end]))
+                end++;
+            type = map_find(types, line[i..end]);
+            if (!type)
+                continue;
+            is_gone |= slice_starts(line[end..], " is_")
+                || slice_starts(slice_trim(line), UNKNOWN);
+            text_write(&new, line[done..i]);
+            end = write_type(&new, text_slice(type), line, end);
+            done = end;
+            i = end - 1;
+        }
+        if (is_gone)
+        {
+            /* the empty line in front of the types goes too */
+            while (new.size && new.bytes[new.size - 1] != '\n')
+                text_cut(&new, new.size - 1);
+            if (slice_starts(slice_trim(line), UNKNOWN)
+                && slice_ends(text_slice(&new), "\n\n")
+                && (!rest.len || rest[0] == '\n'))
+                text_cut(&new, new.size - 1);
+            continue;
+        }
+        text_write(&new, line[done..]);
+        text_putc(&new, '\n');
+    }
+    good = write_file(path, text_slice(&new));
+    text_free(&old);
+    text_free(&new);
+    return good;
+}
+
+/* incompatible types in initialization ('TYPE' to 'typeof_N') */
+bool read_type(const char[] what, const char[] *name, const char[] *type)
+{
+    ptrdiff_t from = slice_find(what, "initialization ('");
+    ptrdiff_t to = slice_find(what, "' to 'typeof_");
+
+    if (from < 0 || to < 0)
+        return false;
+    *type = what[(size_t)from + 17..(size_t)to];
+    *name = what[(size_t)to + 6..];
+    from = slice_find(*name, "'");
+    if (from < 0 || slice_starts(*type, "pointer to")
+        || slice_starts(*type, "typeof_"))
+        return false;
+    *name = (*name)[..(size_t)from];
+    return true;
+}
+
+int by_place(const void *a, const void *b)
+{
+    const Insert *x = a, *y = b;
+
+    if (x->line != y->line)
+        return x->line < y->line ? -1 : 1;
+    return x->column < y->column ? -1 : x->column > y->column;
+}
+
+bool is_letter(char c)
+{
+    return isalnum(c) || c == '_';
+}
+
+/* Is it a word, and then another one or a '*', as in `char *p`? */
+bool is_type_first(const char[] text)
+{
+    size_t n = 0;
+
+    while (n < text.len && (is_letter(text[n]) || text[n] == ':'))
+        n++;
+    return n + 1 < text.len && text[n] == ' '
+        && (is_letter(text[n + 1]) || text[n + 1] == '*');
+}
+
+/* Is the end of the text in brackets or in a string? */
+bool is_inside(const char[] text)
+{
+    int level = 0;
+    bool quoted = false;
+
+    for (size_t i = 0; i < text.len; i++)
+        if (text[i] == '"' && (!i || text[i - 1] != '\\'))
+            quoted = !quoted;
+        else if (!quoted)
+            level += (text[i] == '(' || text[i] == '{')
+                - (text[i] == ')' || text[i] == '}');
+    return quoted || level > 0;
+}
+
+/* Where a value for `name` belongs, if the line declares it without one. */
+size_t declares(const char[] line, const char[] name)
+{
+    const char[] text = slice_trim(line);
+    size_t start = (size_t)(text.ptr - line.ptr);
+
+    if (!text.len || !is_letter(text[0]) || slice_starts(text, "return ")
+        || slice_starts(text, "goto ") || !is_type_first(text))
+        return 0;
+    for (size_t i = start + 1; i + name.len < line.len; i++)
+    {
+        size_t end = i + name.len, before = i;
+
+        if (!slice_starts(line[i..], name) || is_letter(line[i - 1])
+            || is_letter(line[end]))
+            continue;
+        while (before > start && line[before - 1] == ' ')
+            before--;
+        if (is_inside(line[start..i]))
+            continue;
+        if (before == start || (!is_letter(line[before - 1])
+                                && line[before - 1] != '*'
+                                && line[before - 1] != ','))
+            return 0;
+        while (end < line.len && line[end] == '[')
+            while (end < line.len && line[end++] != ']')
+            {
+            }
+        return end < line.len && (line[end] == ';' || line[end] == ',')
+            ? end : 0;
+    }
+    return 0;
+}
+
+/* An object that C leaves without a value gets zero, where it is declared: in
+ * the last such line before the one that the compiler names. */
+void give_value(Changes *c, const char *path, size_t row, const char[] name)
+{
+    if (!c->lines && !read_lines(c, path))
+        return;
+    for (size_t n = row < c->line_count ? row : c->line_count; n > 0; n--)
+    {
+        const char[] line = c->lines[n - 1], first = slice_trim(line);
+        size_t where = declares(line, name), begin = where - name.len;
+        const char *value;
+
+        if (slice_equal(line, "{"))
+            return;                   /* the function begins here */
+        if (!where)
+            continue;
+        /* the line begins with a word and a space */
+        value = line[where - 1] == ']' ? " = { 0 }"
+            : line[begin - 1] == '*' ? " = NULL"
+            : is_number(copy(first[..(size_t)slice_find(first, " ")])) ? " = 0"
+            : slice_starts(first, "bool ") ? " = false" : " = { 0 }";
+        c->all = grow(c->all, c->count, sizeof c->all[0]);
+        c->all[c->count++] = (Insert){ n, where + 1, value, .is_value = true };
+        return;
+    }
+}
+
+bool read_lines(Changes *c, const char *path)
+{
+    const char[] rest, line;
+
+    if (!read_file(path, &c->text))
+        return false;
+    rest = text_slice(&c->text);
+    while (next_line(&rest, &line))
+    {
+        c->lines = grow(c->lines, c->line_count, sizeof c->lines[0]);
+        c->lines[c->line_count++] = line;
+    }
+    return c->line_count > 0;
+}
+
+/* Put in all that is to be inserted. */
+bool change(const char *path, Changes *c, bool *is_changed)
+{
+    Text old = { NULL }, new = { NULL };
+    const char[] rest, line;
+    size_t at = 1, k = 0;
+    bool good;
+
+    if (!read_file(path, &old))
+        return false;
+    qsort(c->all, c->count, sizeof c->all[0], by_place);
+    rest = text_slice(&old);
+    for (; next_line(&rest, &line); at++)
+    {
+        size_t done = 0;
+        const char[] next = rest;
+
+        for (; k < c->count && c->all[k].line == at; k++)
+        {
+            size_t column = c->all[k].column;
+
+            if (k && c->all[k - 1].line == at
+                && c->all[k - 1].column == column)
+                continue;
+            if (column < 1 || column > line.len)
+                continue;
+            if (!c->all[k].text)
+            {
+                /* it helped nothing: take it back */
+                const char[] behind = line[column - 1 + strlen(GO_ON)..];
+
+                text_write(&new, line[done..column - 1]);
+                done = line.len - slice_trim(behind).len;
+                if (done == line.len)
+                    (void)next_line(&next, &behind);
+                map_add(&stuck, slice_trim(behind), 0);
+                *is_changed = true;
+                continue;
+            }
+            if (c->all[k].is_case
+                && map_find(&stuck, slice_trim(line[column - 1..])))
+                continue;
+            if (c->all[k].is_case && !slice_trim(line[..column - 1]).len)
+            {
+                /* on a line of its own, one level deeper than the case */
+                *is_changed = true;
+                text_printf(&new, "%*s%s\n", (int)column + 3, "", GO_ON);
+                continue;
+            }
+            if (!c->all[k].is_case && !c->all[k].is_value && !isalpha(line[column - 1])
+                && line[column - 1] != '_')
+                /* an operator: the whole statement is meant */
+                column = line.len - slice_trim(line).len + 1;
+            if (column - 1 < done)
+                continue;
+            text_write(&new, line[done..column - 1]);
+            text_puts(&new, c->all[k].text);
+            if (c->all[k].is_case)
+                text_putc(&new, ' ');
+            done = column - 1;
+            *is_changed = true;
+        }
+        if (done == line.len && line.len && slice_equal(slice_trim(line), GO_ON))
+            continue;
+        text_write(&new, line[done..]);
+        text_putc(&new, '\n');
+    }
+    good = write_file(path, text_slice(&new));
+    text_free(&old);
+    text_free(&new);
+    return good;
+}
+
+/* path:line:column: error: message */
+const char[] read_message(const char[] line, const char[] *path, size_t *row,
+                          size_t *column)
+{
+    const char[] rest = line, number;
+    unsigned long n;
+
+    if (!next_part(&rest, ":", path) || !next_part(&rest, ":", &number)
+        || !parse_ulong(number, &n))
+        return "";
+    *row = n;
+    if (!next_part(&rest, ":", &number) || !parse_ulong(number, &n))
+        return "";
+    *column = n;
+    if (!slice_starts(rest, " error: "))
+        return "";
+    return rest[8..];
+}
+
+Map printed;
+
+const size_t MOST = 20;                /* messages that are printed */
+
+/* Print the messages, each once, though several programs have the module. */
+void print_messages(const char[] answer)
+{
+    const char[] line, path;
+    size_t row, column;
+    bool is_new = true;
+    size_t count = 0;
+
+    while (next_line(&answer, &line))
+    {
+        if (read_message(line, &path, &row, &column).len)
+        {
+            if (++count > MOST)
+                break;
+            is_new = !map_find(&printed, line);
+            map_add(&printed, line, 0);
+        }
+        if (is_new)
+            fprintf(stderr, "%v\n", line);
+    }
+}
+
+/* Make the changes that need no decision, and say how many errors are left. */
+export void finish(const char *root)
+{
+    Text answer = { NULL };
+
+    for (int round = 0;; round++)
+    {
+        const char[] rest, line, path;
+        Map files = { 0 };
+        size_t errors = 0, row, column;
+        bool is_changed = false;
+        int status = ask(root, &answer);
+
+        if (status == NOT_FOUND)
+        {
+            fprintf(stderr, "rinkac was not found: what it would say is left "
+                    "to do\n");
+            return;
+        }
+        rest = text_slice(&answer);
+        while (next_line(&rest, &line))
+        {
+            const char[] what = read_message(line, &path, &row, &column);
+            const char[] name, type;
+            bool is_case = slice_starts(what, "the case before");
+            bool is_wrong = slice_starts(what, "'fallthrough' stands");
+
+            if (!what.len)
+                continue;
+            errors++;
+            if (read_type(what, &name, &type))
+            {
+                Changes *c = map_add(&files, path, sizeof *c);
+                Text *known = map_add(&c->types, name, sizeof *known);
+
+                if (!known->size)
+                    text_write(known, type);
+                continue;
+            }
+            if (slice_starts(what, "'")
+                && slice_find(what, "' may not have a value yet") > 0)
+            {
+                give_value(map_add(&files, path, sizeof(Changes)), copy(path), row,
+                           what[1..(size_t)slice_find(what, "' may not")]);
+                continue;
+            }
+            if (is_case || is_wrong
+                || (slice_starts(what, "the result of '")
+                    && slice_find(what, "' is not used") > 0))
+            {
+                Changes *c = map_add(&files, path, sizeof *c);
+
+                c->all = grow(c->all, c->count, sizeof c->all[0]);
+                c->all[c->count++] = (Insert){
+                    row, column, is_wrong ? NULL : is_case ? GO_ON : "(void)",
+                    is_case
+                };
+            }
+        }
+        for (MapItem *i = map_first(&files); i; i = map_next(i))
+        {
+            Changes *c = i->value;
+
+            if (map_first(&c->types))
+            {
+                /* the lines move, so the rest waits */
+                if (!name_types(i->key.ptr, &c->types))
+                    perror(i->key.ptr);
+                for (MapItem *k = map_first(&c->types); k; k = map_next(k))
+                    text_free(k->value);
+                map_free(&c->types);
+                is_changed = true;
+            }
+            else if (!change(i->key.ptr, c, &is_changed))
+                perror(i->key.ptr);
+            free(c->all);
+            free(c->lines);
+            text_free(&c->text);
+        }
+        map_free(&files);
+        if (!is_changed || round == 200)
+        {
+            if (errors)
+                fprintf(stderr, "%s: %v error%s left for you%s:\n", root,
+                        errors, errors > 1 ? "s are" : " is",
+                        errors > MOST ? ", and these are the first" : "");
+            if (status)
+                print_messages(text_slice(&answer));
+            break;
+        }
+    }
+    text_free(&answer);
+}

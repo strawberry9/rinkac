@@ -1,0 +1,13 @@
+// Some functions of the library.
+import std;
+
+int main(void)
+{
+    double a = 3.0, b = 4.0;
+
+    printf("The diagonal of a %v by %v rectangle is %v.\n", a, b, sqrt(a * a + b * b));
+    printf("2 to the power of 10 is %v.\n", pow(2, 10));
+    printf("7.5 lies between %v and %v, and rounds to %v.\n", floor(7.5), ceil(7.5), round(7.5));
+    printf("The cosine of pi is %v.\n", cos(M_PI));
+    return 0;
+}

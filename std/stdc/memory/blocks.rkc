@@ -1,0 +1,30 @@
+/* std::stdc::memory::blocks - copying, comparing and filling bytes */
+import std;
+
+/* in asm/mem.s */
+export extern void *memcpy(void *to, const void *from, size_t n);
+export extern void *memmove(void *to, const void *from, size_t n);
+export extern void *memset(void *p, int c, size_t n);
+
+/* strcmp and its like look at 16 bytes at a time, as one vector, as long as
+ * nothing is found in them. */
+typedef vector char Bytes[16];
+
+/* A bit for each of the 16 places where x and y differ or where x is zero,
+ * as a string ends there. */
+int stops(Bytes x, Bytes y)
+{
+    return vector_signs(vector_min(x, (Bytes)(x == y)) == 0);
+}
+
+/* Is p so near the end of its page that 16 bytes from it reach into the
+ * next one?  That page may not be there, if what p points to ends first. */
+bool at_edge(const char *p)
+{
+    return ((size_t)p & 4095) > 4080;
+}
+
+/* in asm/find.s.  For memchr the block may end behind the first c, before n
+ * bytes: strnlen relies on that. */
+export extern int memcmp(const void *a, const void *b, size_t n);
+export extern void *memchr(const void *s, int c, size_t n);

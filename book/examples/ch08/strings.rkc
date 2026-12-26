@@ -1,0 +1,21 @@
+// The classic functions for strings.
+import std;
+
+int main(void)
+{
+    char name[40] = "Ada";
+    const char *file = "notes/draft.final.txt";
+    const char *dot = strrchr(file, '.');
+
+    strcat(name, " ");
+    strcat(name, "Lovelace");
+    printf("%s has %v characters\n", name, strlen(name));
+    printf("\"apple\" against \"apricot\": %v\n", strcmp("apple", "apricot") < 0 ? "before" : "not before");
+    if (strncmp(file, "notes/", 6) == 0)
+        printf("%s is in notes\n", file);
+    if (dot)
+        printf("its ending is %s\n", dot + 1);
+    if (!strstr(file, "tmp"))
+        printf("it is no temporary file\n");
+    return 0;
+}

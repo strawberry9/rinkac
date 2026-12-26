@@ -1,0 +1,4 @@
+a[i] = f(x, { 1, 2 });   fits
+(a + b]                  does not fit
+((a)                     does not fit
+a)                       does not fit

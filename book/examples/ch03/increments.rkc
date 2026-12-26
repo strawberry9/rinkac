@@ -1,0 +1,19 @@
+// The assignment operators, and ++ before and behind.
+import std;
+
+int main(void)
+{
+    int n = 10, before, behind;
+
+    n += 5;
+    printf("n += 5 gives %v\n", n);
+    n *= 2;
+    printf("n *= 2 gives %v\n", n);
+    n %= 7;
+    printf("n %%= 7 gives %v\n", n);
+    before = ++n;
+    printf("++n is %v, and n is %v\n", before, n);
+    behind = n++;
+    printf("n++ is %v, and n is %v\n", behind, n);
+    return 0;
+}

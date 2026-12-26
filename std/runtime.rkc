@@ -1,0 +1,14 @@
+/* std::runtime - what the modules of std share, and what the compiler calls
+ *
+ * A program cannot import it: std does not export it. */
+export module sys "runtime/sys.rkc";
+export module locks "runtime/locks.rkc";
+export module wide "runtime/wide.rkc";
+export module search "runtime/search.rkc";
+export module utf8 "runtime/utf8.rkc";
+export module digits "runtime/digits.rkc";
+export module shortest "runtime/shortest.rkc";
+export module names "runtime/names.rkc";
+export module bounds "runtime/bounds.rkc";
+export module faults "runtime/faults.rkc";
+export module tests "runtime/tests.rkc";

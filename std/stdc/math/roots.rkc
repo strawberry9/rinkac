@@ -1,0 +1,36 @@
+/* std::stdc::math::roots - cube roots, lengths, and scaling by powers of 2 */
+import std;
+
+export extern double cbrt(double x)
+{
+    f80 a = fabs(x), r;
+
+    if (x == 0 || x - x != 0)
+        return x;
+    r = __math_exp2l(__math_log2l(a) / 3);
+    r -= (r * r * r - a) / (3 * r * r);         /* one of Newton's steps */
+    return (double)(x < 0 ? -r : r);
+}
+
+/* sqrt(x x + y y); the squares fit into an f80 */
+export extern double hypot(double x, double y)
+{
+    f80 a = x, b = y;
+
+    if (isinf(x) || isinf(y))
+        return HUGE_VAL;
+    if (x != x || y != y)
+        return x + y;
+    a = a * a + b * b;
+    return a == 0 ? 0.0 : narrow(__math_rootl(a));
+}
+
+export extern double scalbn(double x, int n)
+{
+    return ldexp(x, n);
+}
+
+export extern double scalbln(double x, long n)
+{
+    return ldexp(x, n > 100000 ? 100000 : n < -100000 ? -100000 : (int)n);
+}

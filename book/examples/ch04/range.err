@@ -1,0 +1,6 @@
+range.rkc:7:15: error: this compares the result of '<', which is 0 or 1: write '&&' between two comparisons, or parentheses
+    if (0 < x < 5)
+              ^
+range.rkc:9:19: error: 2 as an operand of '||' is always true: is a comparison missing?
+    if (x == 1 || 2)
+                  ^

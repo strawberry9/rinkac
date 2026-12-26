@@ -1,0 +1,245 @@
+/* std::stdc::math::special - the error function and the gamma function */
+import std;
+
+/* 2 / sqrt(pi) and 1 / sqrt(pi) */
+const f80 TWO_ROOT_PI = 1.12837916709551257389615890312155f80;
+const f80 ONE_ROOT_PI = 0.56418958354775628694807945156077f80;
+
+/* e^(-x x).  The square of a double has more bits than an f80 holds, and
+ * what is lost of it would be an error of its size in the result: so the
+ * square is the sum of two numbers here, which is exact. */
+f80 exp_minus_square(double x)
+{
+    f80 h, l, high, low;
+
+    h = (float)x;                       /* so few bits that products are exact */
+    l = (f80)x - h;
+    high = (f80)x * x;
+    low = h * h - high + 2 * h * l + l * l;
+    return __math_expl(-high, -low);
+}
+
+/* erf(x) for |x| < 3: the series
+ *
+ *     2 / sqrt(pi) e^(-x x) (x + 2 x^3 / 3 + 4 x^5 / (3 5) + ...),
+ *
+ * whose terms all have one sign, so that none of them takes digits away. */
+f80 erf_series(double x)
+{
+    f80 t, term, sum;
+    int n;
+
+    t = 2 * (f80)x * x;
+    term = sum = 1;
+    for (n = 1; term > sum * 1e-21f80; n++)
+    {
+        term *= t / (2 * n + 1);
+        sum += term;
+    }
+    return TWO_ROOT_PI * x * exp_minus_square(x) * sum;
+}
+
+/* erfc(x) for x >= 1: the continued fraction
+ *
+ *     e^(-x x) / sqrt(pi) / (x + 1/2 / (x + 2/2 / (x + 3/2 / (x + ...)))),
+ *
+ * from its end, which is the farther away the smaller x is. */
+f80 erfc_fraction(double x)
+{
+    f80 f;
+    int k;
+
+    f = x;
+    for (k = (int)(300 / (x * x)) + 20; k > 0; k--)
+        f = x + 0.5f80 * k / f;
+    return exp_minus_square(x) * ONE_ROOT_PI / f;
+}
+
+export extern double erf(double x)
+{
+    double a = fabs(x);
+    f80 r;
+
+    if (x != x)
+        return x;
+    if (a < 3)
+        return (double)erf_series(x);
+    r = a < 7 ? 1 - erfc_fraction(a) : 1.0f80;
+    return (double)(x < 0 ? -r : r);
+}
+
+export extern double erfc(double x)
+{
+    if (x != x)
+        return x;
+    if (x <= -3)
+        return (double)(x > -7 ? 2 - erfc_fraction(-x) : 2.0f80);
+    if (x < 1)
+        return (double)(1 - erf_series(x));
+    if (x > 27.3)                     /* less than the smallest double */
+        return isinf(x) ? 0.0 : __math_erange(0.0);
+    return narrow(erfc_fraction(x));
+}
+
+/* ---- gamma ----
+ *
+ * 1 / gamma(z) = z + c2 z^2 + c3 z^3 + ..., a series for every z, is used
+ * next to 1 only, where 26 of its terms are enough:
+ *
+ *     1 / gamma(1 + t) = 1 + t (c2 + c3 t + ...),  |t| <= 1/2.
+ *
+ * gamma(x + 1) = x gamma(x) leads to there from any x.  The factors on the
+ * way, t + j, are exact, and each product rounds once. */
+
+const f80 inverse[26] = {
+    5.772156649015328606065121e-1f80, -6.558780715202538810770195e-1f80,
+    -4.200263503409523552900393e-2f80, 1.665386113822914895017008e-1f80,
+    -4.219773455554433674820830e-2f80, -9.621971527876973562114922e-3f80,
+    7.218943246663099542395010e-3f80, -1.165167591859065112113971e-3f80,
+    -2.152416741149509728157300e-4f80, 1.280502823881161861531986e-4f80,
+    -2.013485478078823865568939e-5f80, -1.250493482142670657345359e-6f80,
+    1.133027231981695882374130e-6f80, -2.056338416977607103450154e-7f80,
+    6.116095104481415817862499e-9f80, 5.002007644469222930055665e-9f80,
+    -1.181274570487020144588127e-9f80, 1.043426711691100510491540e-10f80,
+    7.782263439905071254049937e-12f80, -3.696805618642205708187816e-12f80,
+    5.100370287454475979015481e-13f80, -2.058326053566506783222430e-14f80,
+    -5.348122539423017982370017e-15f80, 1.226778628238260790158894e-15f80,
+    -1.181259301697458769513765e-16f80, 1.186692254751600332579777e-18f80
+};
+
+const f80 LN_2 = 0.6931471805599453094172321214581766f80;
+const f80 LN_PI = 1.144729885849400174143427351353059f80;
+const f80 HALF_LN_2_PI = 0.9189385332046727417803297364056176f80;
+const f80 PI = 3.141592653589793238462643383279503f80;
+
+/* 1 / gamma(1 + t) - 1 for |t| <= 1/2 */
+f80 inverse_less_one(f80 t)
+{
+    f80 s;
+    int k;
+
+    s = 0;
+    for (k = 25; k >= 0; k--)
+        s = s * t + inverse[k];
+    return s * t;
+}
+
+/* ln |x| */
+f80 ln(f80 x)
+{
+    return __math_log2l(x < 0 ? -x : x) * LN_2;
+}
+
+/* The product p of the factors between gamma(k + t) and gamma(1 + t):
+ * gamma(k + t) is gamma(1 + t) times p if k > 0, and divided by p if
+ * not. */
+f80 factors(f80 t, int k)
+{
+    f80 p;
+    int j;
+
+    p = 1;
+    for (j = 1; j < k; j++)
+        p *= t + j;
+    for (j = k; j <= 0; j++)
+        p *= t + j;
+    return p;
+}
+
+bool is_whole(double x)
+{
+    return floor(x) == x;
+}
+
+export extern double tgamma(double x)
+{
+    f80 t, g, p;
+    double n;
+
+    if (x != x || x == HUGE_VAL)
+        return x;
+    if (x == 0)
+        return __math_erange(signbit(x) ? -HUGE_VAL : HUGE_VAL);
+    if (x < 0 && is_whole(x))
+        return __math_invalid(-HUGE_VAL);
+    if (x > 172)
+        return __math_erange(HUGE_VAL);
+    if (x < -190)                     /* nearer to 0 than any double */
+        return __math_erange(fmod(floor(x), 2.0) != 0 ? -0.0 : 0.0);
+    n = floor(x + 0.5);
+    t = (f80)x - n;
+    g = 1 / (1 + inverse_less_one(t));
+    p = factors(t, (int)n);
+    return narrow(n > 0 ? g * p : g / p);
+}
+
+/* ln gamma(x) for x >= 20, by Stirling's series:
+ *
+ *     (x - 1/2) ln x - x + ln(2 pi) / 2 + 1 / (12 x) - 1 / (360 x^3) + ...
+ */
+f80 stirling(f80 x)
+{
+    const f80 c[8] = {
+        8.333333333333333333333333e-2f80, -2.777777777777777777777778e-3f80,
+        7.936507936507936507936508e-4f80, -5.952380952380952380952381e-4f80,
+        8.417508417508417508417508e-4f80, -1.917526917526917526917527e-3f80,
+        6.410256410256410256410256e-3f80, -2.955065359477124183006536e-2f80
+    };
+    f80 s, r;
+    int k;
+
+    r = 1 / (x * x);
+    s = 0;
+    for (k = 7; k >= 0; k--)
+        s = s * r + c[k];
+    return (x - 0.5f80) * ln(x) - x + HALF_LN_2_PI + s / x;
+}
+
+/* sin(pi t) for |t| <= 1/2 */
+f80 sine_of_pi(f80 t)
+{
+    f80 y, yy, term, sum;
+    int k;
+
+    y = PI * t;
+    yy = y * y;
+    term = sum = y;
+    for (k = 2; k < 40; k += 2)
+    {
+        term *= -yy / (k * (k + 1));
+        sum += term;
+    }
+    return sum;
+}
+
+/* ln |gamma(x)|.  Below 0 there are places between the whole numbers
+ * where it is 0; next to those the result has an error that is small
+ * against 1, and not against the result. */
+export extern double lgamma(double x)
+{
+    f80 t, u, p;
+    double n;
+    int k;
+
+    if (x != x)
+        return x;
+    if (x == HUGE_VAL || x == -HUGE_VAL)
+        return HUGE_VAL;
+    if (x <= 0 && is_whole(x))
+        return __math_erange(HUGE_VAL);
+    if (x >= 20)
+        return narrow(stirling(x));
+    n = floor(x + 0.5);
+    t = (f80)x - n;
+    if (x < -20)                      /* gamma(x) gamma(1 - x) = pi / sin(pi x) */
+        return (double)(LN_PI - ln(sine_of_pi(t)) - stirling(1 - (f80)x));
+    k = (int)n;
+    /* ln gamma(1 + t); 0 and not -0 for t = 0 */
+    u = 0 - __math_log1pl(inverse_less_one(t));
+    if (k == 1)
+        return (double)u;
+    if (k == 2)
+        return (double)(u + __math_log1pl(t));
+    p = ln(factors(t, k));
+    return (double)(k > 0 ? u + p : u - p);
+}

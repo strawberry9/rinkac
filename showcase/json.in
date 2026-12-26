@@ -1,0 +1,4 @@
+{"name": "caf\u00e9 \ud83d\ude00", "open":true,"closed":null, "seats":[4, 2.50,
+1e3, -0], "rooms":[[], {}, {"id": 12345678901234567890, "walls": ["north",
+"south \"wall\"", "C:\\\t"]}],
+"owner": {"first":"Zoë","last":"O\/Neil"}}

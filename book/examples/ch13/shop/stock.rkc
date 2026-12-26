@@ -1,0 +1,41 @@
+// What the shop has, and what it costs.
+import std;
+import money::Cents;
+
+typedef struct
+{
+    const char *name;
+    Cents price;
+    int count;
+} Item;
+
+Item items[] = {
+    { "tea", 450, 12 },
+    { "mugs", 795, 5 }
+};
+
+Item *find(const char *name)
+{
+    for (int i = 0; i < len(items); i++)
+        if (strcmp(items[i].name, name) == 0)
+            return &items[i];
+    return NULL;
+}
+
+// Takes items out of the stock, and returns what they cost: 0 if there are too few.
+export Cents sell(const char *name, int count)
+{
+    Item *item = find(name);
+
+    if (!item || item->count < count)
+        return 0;
+    item->count -= count;
+    return item->price * count;
+}
+
+export int in_stock(const char *name)
+{
+    const Item *item = find(name);
+
+    return item ? item->count : 0;
+}

@@ -1,0 +1,15 @@
+// Numbers in four systems, and the bits of negative numbers.
+import std;
+
+int main(void)
+{
+    const int numbers[] = { 45, 0x2d, 0o55, 255, 1000 };
+    const signed char small[] = { 5, -5, 127, -128, -1 };
+
+    for (int i = 0; i < len(numbers); i++)
+        printf("%4d  %12b  %4x  %5o\n", numbers[i], numbers[i], numbers[i], numbers[i]);
+    printf("\"ff\" in base 16 is %v, \"zz\" in base 36 is %v\n", strtol("ff", NULL, 16), strtol("zz", NULL, 36));
+    for (int i = 0; i < len(small); i++)
+        printf("%4d  %08b\n", small[i], (unsigned char)small[i]);
+    return 0;
+}

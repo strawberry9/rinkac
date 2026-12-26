@@ -1,0 +1,25 @@
+// The prime numbers below 60: loops inside loops.
+import std;
+
+int main(void)
+{
+    for (int n = 2; n < 60; n++)
+    {
+        bool prime = true;
+
+        if (n > 2 && n % 2 == 0)
+            continue;                 // even: no need to try
+        for (int d = 3; d * d <= n; d += 2)
+        {
+            if (n % d == 0)
+            {
+                prime = false;
+                break;                // one divisor is enough
+            }
+        }
+        if (prime)
+            printf("%v ", n);
+    }
+    printf("\n");
+    return 0;
+}

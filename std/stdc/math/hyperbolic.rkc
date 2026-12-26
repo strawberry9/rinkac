@@ -1,0 +1,242 @@
+/* std::stdc::math::hyperbolic - sinh, cosh and tanh
+ *
+ * With a = k ln 2 / 128 + r, P = 2^(k / 128) / 2 and M = 2^(-k / 128) / 2,
+ *     sinh a = (P - M) cosh r + (P + M) sinh r
+ *     cosh a = (P + M) cosh r + (P - M) sinh r
+ * without cancellation.  Each is computed as a sum of two f64s, where only
+ * the large terms need care. */
+import std::stdc::math::exponential::exp2_table;
+
+/* an upper limit for the relative error before the final rounding: 2^-60 */
+const double ERROR = 1.0 / 1152921504606846976.0;
+
+/* a = k ln 2 / 128 + rh + rl, where rh has 26 bits, and r is their sum;
+ * c + c_lo = P + M, and ch + cl is the same with 26 bits in ch; s likewise is
+ * P - M; c1 = cosh r - 1, and sr = sinh r - r */
+typedef struct
+{
+    double r, rh, rl, c1, sr;
+    double c, c_lo, ch, cl, s, s_lo, sh, sl;
+} Parts;
+
+/* Prepare for 0 <= a < 700. */
+void prepare(Parts *v, double a)
+{
+    double n, t, r, r2, p, p_lo, m, m_lo, c, s;
+    int k;
+    Bits b;
+
+    b.d = a * STEPS_PER_E + SHIFTER;
+    k = (int)(b.u & 0xFFFFFFFF);
+    n = b.d - SHIFTER;
+    t = a - n * STEP_HI;                        /* exact */
+    r = t - n * STEP_LO;
+    v->r = r;
+    v->rl = t - r - n * STEP_LO;
+    t = r * SPLIT;
+    v->rh = t - (t - r);
+    v->rl += r - v->rh;
+    r2 = r * r;
+    v->c1 = r2 * (0.5 + r2 * (1.0 / 24.0 + r2 * (1.0 / 720.0)));
+    v->sr = r * r2 * (1.0 / 6.0 + r2 * (1.0 / 120.0));
+    b.u = (unsigned long)(1022 + (k >> 7)) << 52;
+    p = b.d * exp2_table[k & 127][0];
+    p_lo = b.d * exp2_table[k & 127][1];
+    k = -k;
+    b.u = (unsigned long)(1022 + (k >> 7)) << 52;
+    m = b.d * exp2_table[k & 127][0];
+    m_lo = b.d * exp2_table[k & 127][1];
+    v->c = c = p + m;
+    v->c_lo = (p - c + m) + (p_lo + m_lo);
+    t = c * SPLIT;
+    v->ch = t - (t - c);
+    v->cl = c - v->ch + v->c_lo;
+    v->s = s = p - m;
+    v->s_lo = (p - s - m) + (p_lo - m_lo);
+    t = s * SPLIT;
+    v->sh = t - (t - s);
+    v->sl = s - v->sh + v->s_lo;
+}
+
+/* sinh a = *h + *l */
+void hyper_sine(const Parts *v, double *h, double *l)
+{
+    double t;
+
+    t = v->ch * v->rh;                          /* exact */
+    *h = v->s + t;
+    *l = (v->s - *h + t) + ((v->s_lo + (v->ch * v->rl + v->cl * v->r))
+                            + (v->s * v->c1 + v->c * v->sr));
+}
+
+/* cosh a = *h + *l */
+void hyper_cosine(const Parts *v, double *h, double *l)
+{
+    double t;
+
+    t = v->sh * v->rh;                          /* exact */
+    *h = v->c + t;
+    *l = (v->c - *h + t) + ((v->c_lo + (v->sh * v->rl + v->sl * v->r))
+                            + (v->c * v->c1 + v->s * v->sr));
+}
+
+double slow_cosh(double x)
+{
+    f80 e;
+
+    if (x < 0.0)
+        x = -x;
+    if (x - x != 0.0)                   /* infinite or NaN */
+        return x;
+    if (x > 800.0)                      /* far out of range */
+        x = 800.0;
+    e = __math_expl(x, 0.0f80);
+    return narrow((e + 1.0f80 / e) / 2.0f80);
+}
+
+export extern double cosh(double x)
+{
+    double a, h, l, t, r;
+    Parts v;
+
+    a = x < 0.0 ? -x : x;
+    if (!(a < 700.0))
+        return slow_cosh(x);
+    prepare(&v, a);
+    hyper_cosine(&v, &h, &l);
+    t = h * ERROR;
+    r = h + (l + t);
+    return r == h + (l - t) ? r : slow_cosh(x);
+}
+
+/* With E = e^|x| - 1, sinh |x| = (E + E / (E + 1)) / 2, where nothing
+ * cancels. */
+double slow_sinh(double x)
+{
+    f80 e, r;
+    double a;
+
+    if (x == 0.0 || x - x != 0.0)       /* zero, infinite or NaN */
+        return x;
+    a = x < 0.0 ? -x : x;
+    if (a > 800.0)                      /* far out of range */
+        a = 800.0;
+    e = __math_expm1l(a);
+    r = (e + e / (e + 1.0f80)) / 2.0f80;
+    return narrow(x < 0.0 ? -r : r);
+}
+
+export extern double sinh(double x)
+{
+    double a, h, l, t;
+    unsigned long sign;
+    Bits b;
+    Parts v;
+
+    b.d = x;
+    sign = b.u & SIGN_BIT;
+    b.u ^= sign;
+    a = b.d;
+    if (!(a > 1e-30 && a < 700.0))
+        return slow_sinh(x);
+    prepare(&v, a);
+    hyper_sine(&v, &h, &l);
+    t = h * ERROR;
+    b.d = h + (l + t);
+    if (b.d != h + (l - t))
+        return slow_sinh(x);
+    b.u |= sign;
+    return b.d;
+}
+
+/* With E = e^(2|x|) - 1, tanh |x| = E / (E + 2). */
+double slow_tanh(double x)
+{
+    f80 e, r;
+    double a;
+
+    if (x == 0.0 || x != x)
+        return x;
+    a = x < 0.0 ? -x : x;
+    if (a > 25.0)                       /* 1 - tanh |x| is below 2^-71 */
+    {
+        r = 1.0f80;
+    }
+    else
+    {
+        e = __math_expm1l(2.0 * a);
+        r = e / (e + 2.0f80);
+    }
+    return (double)(x < 0.0 ? -r : r);
+}
+
+/* sinh a / cosh a.  The quotient is q + l, where q is so short that its
+ * product with the upper part of the cosine is exact, and l is what remains,
+ * divided. */
+export extern double tanh(double x)
+{
+    double a, h, l, g, f, inv, q, t;
+    unsigned long sign;
+    Bits b;
+    Parts v;
+
+    b.d = x;
+    sign = b.u & SIGN_BIT;
+    b.u ^= sign;
+    a = b.d;
+    if (!(a > 1e-30 && a < 25.0))
+        return slow_tanh(x);
+    prepare(&v, a);
+    hyper_sine(&v, &h, &l);
+    hyper_cosine(&v, &g, &f);
+    inv = 1.0 / (g + f);
+    q = (h + l) * inv;
+    t = q * SPLIT;
+    q = t - (t - q);
+    t = g * SPLIT;
+    t = t - (t - g);                            /* the upper half of g */
+    l = ((h - q * t) + (l - q * (g - t + f))) * inv;
+    t = q * ERROR;
+    b.d = q + (l + t);
+    if (b.d != q + (l - t))
+        return slow_tanh(x);
+    b.u |= sign;
+    return b.d;
+}
+
+/* ---- the inverse functions ---- */
+
+export extern double asinh(double x)
+{
+    f80 a = fabs(x);
+
+    if (x == 0 || x - x != 0)
+        return x;
+    a = __math_log1pl(a + a * a / (1 + __math_rootl(1 + a * a)));
+    return (double)(x < 0 ? -a : a);
+}
+
+export extern double acosh(double x)
+{
+    f80 a = (f80)x - 1;
+
+    if (!(x >= 1))
+        return __math_invalid(x);
+    if (x == HUGE_VAL)
+        return x;
+    return (double)__math_log1pl(a + __math_rootl(a * (a + 2)));
+}
+
+export extern double atanh(double x)
+{
+    f80 a = fabs(x);
+
+    if (x == 0)
+        return x;
+    if (a == 1)
+        return __math_erange(x * HUGE_VAL);
+    if (!(a < 1))
+        return __math_invalid(x);
+    a = __math_log1pl(2 * a / (1 - a)) / 2;
+    return (double)(x < 0 ? -a : a);
+}

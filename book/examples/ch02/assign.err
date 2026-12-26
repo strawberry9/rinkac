@@ -1,0 +1,3 @@
+assign.rkc:7:17: error: '=' assigns: write '==' to compare, or another pair of parentheses to assign
+    if (degrees = 100)
+                ^

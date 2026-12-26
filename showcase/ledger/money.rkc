@@ -1,0 +1,57 @@
+/* Amounts of money, counted in cents, so that nothing is ever rounded. */
+import std;
+
+export typedef struct
+{
+    long cents;
+} Amount;
+
+export const size_t TEXT_SIZE = 24;    /* for any amount as text */
+
+export Amount amount(long whole, int cents)
+{
+    return (Amount){ whole * 100 + cents };
+}
+
+export Amount sum(Amount a, Amount b)
+{
+    return (Amount){ a.cents + b.cents };
+}
+
+export Amount difference(Amount a, Amount b)
+{
+    return (Amount){ a.cents - b.cents };
+}
+
+/* Less than 0, 0 or more, as a is less than b, equal or more. */
+export int compare(Amount a, Amount b)
+{
+    return (a.cents > b.cents) - (a.cents < b.cents);
+}
+
+/* Write the amount to text, and return that. */
+export char *format(Amount a, char text[TEXT_SIZE])
+{
+    long cents = labs(a.cents);
+
+    snprintf(text, TEXT_SIZE, "%s%v.%02ld", a.cents < 0 ? "-" : "",
+             cents / 100, cents % 100);
+    return text;
+}
+
+unittest "cents are carried"
+{
+    Amount a = sum(amount(1, 99), amount(0, 1));
+
+    assert(a.cents == 200);
+    assert(compare(a, amount(2, 0)) == 0);
+}
+
+unittest "amounts as text"
+{
+    char text[TEXT_SIZE];
+
+    assert(strcmp(format(amount(0, 5), text), "0.05") == 0);
+    assert(strcmp(format(difference(amount(1, 0), amount(3, 50)), text),
+                  "-2.50") == 0);
+}

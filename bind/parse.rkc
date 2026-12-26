@@ -1,0 +1,985 @@
+/* The declarations of C headers, with gcc's extensions. */
+import std;
+import text;
+import tokens::Token;
+import tokens::Source;
+import tokens::File;
+import types;
+import values;
+
+/* What a name of the headers stands for. */
+export typedef enum
+{
+    ALIAS, CONSTANT, FUNCTION_ITEM, OBJECT, RECORD_ITEM,
+    ENUM_ITEM, INLINE
+} What;
+
+export typedef struct Item Item;
+export struct Item
+{
+    What what;
+    const char *name;            /* in C */
+    const File *file;
+    Type *type;
+    Alias *alias;
+    Record *record;
+    Enum *enumeration;
+    long value;                 /* CONSTANT */
+    bool is_noreturn, is_nodiscard, is_thread_local;
+    int format;                /* the parameter that is one, from 1 */
+    Value *constant;           /* of a const object, or NULL */
+    const char *label;           /* its name in object files, or NULL */
+    Item *earlier;                    /* the last declaration before it */
+};
+
+export typedef struct
+{
+    Item **all;
+    int count;
+} Items;
+
+/* A declaration that could not be read. */
+export typedef struct
+{
+    const Token *at;
+    const char *message;
+} Failure;
+
+export typedef struct
+{
+    Failure *all;
+    int count;
+} Failures;
+
+export Items items;
+export Failures failures;
+Table ordinary;                       /* names of Item */
+Table records;                        /* tags of Item */
+Table enumerations;
+
+const Source *source;
+bool in_parameter;                    /* its first [] can hold anything */
+int at;                               /* the next token */
+const char *message;
+jmp_buf recovery;
+int pack;
+int packs[64], pack_count;
+
+typedef struct
+{
+    bool is_packed, is_noreturn, is_nodiscard;
+    long vector;                /* the bytes that vector_size gives, or 0 */
+    int align;
+    int format;
+    const char *mode;
+    const char *label;
+} Attributes;
+
+/* ---- tokens ---- */
+
+export noreturn void fail(const char *text)
+{
+    message = text;
+    longjmp(recovery, 1);
+}
+
+export const Token *peek(void)
+{
+    return &source->tokens[at];
+}
+
+const Token *peek_at(int n)
+{
+    int last = source->count - 1;
+
+    return &source->tokens[at + n < last ? at + n : last];
+}
+
+export const Token *next(void)
+{
+    const Token *t = peek();
+
+    if (t->kind != tokens::END)
+        at++;
+    return t;
+}
+
+bool is_text(const Token *t, const char *text)
+{
+    return (t->kind == tokens::SIGN || t->kind == tokens::NAME)
+        && strcmp(t->text, text) == 0;
+}
+
+export bool is(const char *text)
+{
+    return is_text(peek(), text);
+}
+
+export bool accept(const char *text)
+{
+    if (!is(text))
+        return false;
+    at++;
+    return true;
+}
+
+export void expect(const char *text)
+{
+    if (!accept(text))
+        fail(join("no ", text));
+}
+
+/* a word that is also written with underscores */
+export bool accept_word(const char *word)
+{
+    const char *s = peek()->text;
+    size_t n = strlen(word);
+
+    if (peek()->kind != tokens::NAME)
+        return false;
+    if (s[0] == '_' && s[1] == '_' && strncmp(s + 2, word, n) == 0
+        && (!s[n + 2] || strcmp(s + n + 2, "__") == 0))
+        s += 2;
+    else if (strcmp(s, word) != 0)
+        return false;
+    at++;
+    return true;
+}
+
+/* a word that is only written with underscores, as others are names */
+bool accept_marked(const char *word)
+{
+    return peek()->text[0] == '_' && accept_word(word);
+}
+
+/* From an opening bracket to behind the closing one. */
+void skip_brackets(void)
+{
+    int depth = 0;
+
+    do
+    {
+        const Token *t = next();
+
+        if (t->kind == tokens::END)
+            fail("an open bracket");
+        if (t->kind != tokens::SIGN)
+            continue;
+        if (strchr("([{", t->text[0]))
+            depth++;
+        else if (strchr(")]}", t->text[0]))
+            depth--;
+    } while (depth > 0);
+}
+
+/* ---- attributes ---- */
+
+void attribute(Attributes *a)
+{
+    if (accept_word("packed"))
+    {
+        a->is_packed = true;
+    }
+    else if (accept_word("noreturn"))
+    {
+        a->is_noreturn = true;
+    }
+    else if (accept_word("warn_unused_result"))
+    {
+        a->is_nodiscard = true;
+    }
+    else if (accept_word("aligned"))
+    {
+        int align = 16;
+
+        if (accept("("))
+        {
+            align = (int)constant_integer();
+            expect(")");
+        }
+        if (align > a->align)
+            a->align = align;
+    }
+    else if (accept_word("mode"))
+    {
+        expect("(");
+        a->mode = next()->text;
+        expect(")");
+    }
+    else if (accept_word("format"))
+    {
+        expect("(");
+        bool prints = strstr(next()->text, "printf") != NULL;
+        expect(",");
+        long which = constant_integer();
+        expect(",");
+        long first = constant_integer();
+        expect(")");
+        if (prints && first == which + 1)
+            a->format = (int)which;
+    }
+    else if (accept_word("vector_size"))
+    {
+        expect("(");
+        a->vector = constant_integer();
+        expect(")");
+    }
+    else
+    {
+        if (!is("(") && !is(")") && !is(","))
+            next();
+        if (is("("))
+            skip_brackets();
+    }
+}
+
+void attributes(Attributes *a)
+{
+    for (;;)
+    {
+        if (accept_marked("attribute"))
+        {
+            expect("(");
+            expect("(");
+            while (!accept(")"))
+                if (!accept(","))
+                    attribute(a);
+            expect(")");
+        }
+        else if (is("[") && is_text(peek_at(1), "["))
+        {
+            skip_brackets();
+        }
+        else if (accept_word("asm"))
+        {
+            expect("(");
+            Text name = { NULL };
+            text_printf(&name, "%s", "");
+            while (peek()->kind == tokens::STRING)
+            {
+                const char *s = next()->text;
+                text_write(&name, s[1..strlen(s) - 1]);
+            }
+            expect(")");
+            a->label = name.bytes;
+        }
+        else if (!accept_marked("extension") && !accept_word("restrict"))
+        {
+            return;
+        }
+    }
+}
+
+/* ---- types ---- */
+
+Item *new_item(What what, const char *name)
+{
+    Item *i = need(sizeof(Item));
+
+    i->what = what;
+    i->name = name;
+    i->file = peek()->file;
+    items.all = grow(items.all, items.count, sizeof *items.all);
+    items.all[items.count++] = i;
+    return i;
+}
+
+export Item *find_item(const char *name)
+{
+    return find(&ordinary, name);
+}
+
+Type *record_type(bool is_union)
+{
+    Attributes a = { false };
+    const char *tag = NULL;
+    Item *i = NULL;
+    Type *t = new_type(RECORD);
+
+    attributes(&a);
+    if (peek()->kind == tokens::NAME)
+        tag = next()->text;
+    attributes(&a);
+    if (tag)
+        i = find(&records, tag);
+    if (!i)
+    {
+        i = new_item(RECORD_ITEM, tag);
+        i->record = need(sizeof(Record));
+        i->record->tag = tag;
+        i->record->is_union = is_union;
+        if (tag)
+            put(&records, tag, i);
+    }
+    t->record = i->record;
+    if (!is("{") || i->record->is_complete)
+    {
+        if (is("{"))
+            skip_brackets();
+        attributes(&a);
+        return t;
+    }
+    next();
+    i->file = peek()->file;
+    i->record->pack = pack;
+    while (!accept("}"))
+        members(i->record);
+    attributes(&a);
+    i->record->is_packed = a.is_packed;
+    i->record->align = a.align;
+    i->record->is_complete = true;
+    return t;
+}
+
+void members(Record *r)
+{
+    Attributes a = { false };
+    bool is_typedef, is_extern, is_inline, is_local;
+
+    if (accept(";") || skip_assertion())
+        return;
+    Type *base = specifiers(&a, &is_typedef, &is_extern, &is_inline,
+                            &is_local);
+    if (is(";"))
+    {
+        if (base->kind == RECORD && !base->record->tag)
+            add_member(r, (Member){ NULL, base, -1, a.align });
+        next();
+        return;
+    }
+    do
+    {
+        Attributes own = a;
+        Member m = { NULL, base, -1, 0 };
+
+        attributes(&own);
+        if (!is(":"))
+            m.type = declarator(base, &m.name);
+        if (accept(":"))
+            m.bits = (int)constant_integer();
+        attributes(&own);
+        m.align = own.align;
+        if (own.vector && m.type)
+            m.type = vector_type(m.type, own.vector);
+        if (own.is_packed)
+            fail("a single packed member");
+        add_member(r, m);
+    } while (accept(","));
+    expect(";");
+}
+
+/* In C, a structure can only end in an array without a size if it has other
+ * members, which some headers avoid with an empty one:
+ * `struct { struct { } none; int all[]; }` */
+bool is_padded_array(const Member *m)
+{
+    const Record *r = m->type->record;
+
+    return !m->name && m->type->kind == RECORD && r->count == 2
+        && !r->is_union && layout_of(r->members[0].type).size == 0
+        && r->members[1].type->kind == ARRAY && r->members[1].type->count <= 0;
+}
+
+void add_member(Record *r, Member m)
+{
+    if (is_padded_array(&m))
+        m = m.type->record->members[1];
+    Type *t = real(m.type);
+    while (t->kind == ARRAY)
+        t = real(t->base);
+    if (t->kind == RECORD && !t->record->is_complete)
+        fail("a member whose type is not known here");
+    r->members = grow(r->members, r->count, sizeof(Member));
+    r->members[r->count++] = m;
+}
+
+Type *enum_type(void)
+{
+    Attributes a = { false };
+    const char *tag = NULL;
+    Item *i = NULL;
+    Type *t = new_type(ENUM);
+    Value value = { values::WHOLE, -1 };
+
+    attributes(&a);
+    if (peek()->kind == tokens::NAME)
+        tag = next()->text;
+    if (tag)
+        i = find(&enumerations, tag);
+    if (!i)
+    {
+        i = new_item(ENUM_ITEM, tag);
+        i->enumeration = need(sizeof(Enum));
+        i->enumeration->tag = tag;
+        if (tag)
+            put(&enumerations, tag, i);
+    }
+    t->enumeration = i->enumeration;
+    if (accept("{"))
+    {
+        Enum *e = i->enumeration;
+
+        i->file = peek()->file;
+        e->is_complete = true;
+        while (!accept("}"))
+        {
+            const Token *name = next();
+
+            if (name->kind != tokens::NAME)
+                fail("an enumeration without a name");
+            attributes(&a);
+            if (accept("="))
+                value = constant_value();
+            else
+                value.number++;
+            if (value.sort != values::WHOLE)
+                fail("a value that is not an integer");
+            if (value.number >= 0)
+                value.is_unsigned = false;
+            e->constants = grow(e->constants, e->count, sizeof(Constant));
+            e->constants[e->count++] = (Constant){
+                name->text, value.number, value.is_unsigned
+            };
+            Item *c = need(sizeof(Item));
+            *c = (Item){ CONSTANT, name->text, name->file,
+                         .value = value.number,
+                         .enumeration = e };
+            put(&ordinary, name->text, c);
+            if (!accept(","))
+            {
+                expect("}");
+                break;
+            }
+        }
+    }
+    attributes(&a);
+    if (a.is_packed)
+        fail("a packed enumeration");
+    return t;
+}
+
+bool is_alias(const Token *t)
+{
+    Item *i = t->kind == tokens::NAME ? find(&ordinary, t->text) : NULL;
+
+    return i && i->what == ALIAS;
+}
+
+const char *const TYPE_WORDS[] = {
+    "void", "char", "short", "int", "long", "signed", "unsigned", "float",
+    "double", "_Bool", "bool", "struct", "union", "enum", "const",
+    "volatile", "__const", "__const__", "__volatile__", "__signed__",
+    "__extension__", "__attribute__", "_Complex", "__int128",
+    "__builtin_va_list", "_Atomic", "typeof", "__typeof__", "_Float16",
+    "_Float32", "_Float64", "_Float128", "__float128", "_Float32x",
+    "_Float64x"
+};
+
+export bool begins_type(void)
+{
+    if (peek()->kind != tokens::NAME)
+        return false;
+    for (int i = 0; i < (int)len(TYPE_WORDS); i++)
+        if (is(TYPE_WORDS[i]))
+            return true;
+    return is_alias(peek());
+}
+
+/* gcc's vector of so many bytes, of numbers of type t.  RinkaC has those of
+ * 16 bytes. */
+Type *vector_type(Type *t, long bytes)
+{
+    Type *v = to_type(VECTOR, t);
+    Type *number = real(t);
+
+    if (bytes != 16 || (number->kind != INT && number->kind != FLOAT)
+        || number->bytes > 8)
+        return number_type(STRANGE, 0, false);
+    v->count = 16 / number->bytes;
+    return v;
+}
+
+Type *mode_type(const char *mode, Type *t)
+{
+    const char *const names[] = { "QI", "HI", "SI", "DI", "TI" };
+
+    while (*mode == '_')
+        mode++;
+    if (strncmp(mode, "word", 4) == 0 || strncmp(mode, "pointer", 7) == 0)
+        return number_type(INT, 8, t->is_signed);
+    if (t->kind == INT)
+        for (int i = 0; i < 5; i++)
+            if (strncmp(mode, names[i], 2) == 0)
+                return number_type(INT, 1 << i, t->is_signed);
+    return number_type(STRANGE, 0, false);
+}
+
+Type *specifiers(Attributes *a, bool *is_typedef, bool *is_extern,
+              bool *is_inline, bool *is_local)
+{
+    int longs = 0, shorts = 0, chars = 0, ints = 0, doubles = 0, floats = 0;
+    int is_signed = 0, is_unsigned = 0, wide = 0;
+    bool is_const = false, is_volatile = false, strange = false;
+    Type *t = NULL;
+
+    *is_typedef = *is_extern = *is_inline = *is_local = false;
+    for (;;)
+    {
+        bool plain = longs + shorts + chars + ints + doubles + floats
+            + is_signed + is_unsigned + wide == 0 && !t && !strange;
+
+        attributes(a);
+        if (accept("typedef"))
+            *is_typedef = true;
+        else if (accept("extern"))
+            *is_extern = true;
+        else if (accept("static") || accept_word("inline"))
+            *is_inline = true;
+        else if (accept("__thread") || accept("_Thread_local"))
+            *is_local = true;
+        else if (accept("register") || accept("auto"))
+            continue;
+        else if (accept("_Noreturn"))
+            a->is_noreturn = true;
+        else if (accept_word("const"))
+            is_const = true;
+        else if (accept_word("volatile"))
+            is_volatile = true;
+        else if (accept("_Alignas"))
+            align_as(a);
+        else if (accept("long"))
+            longs++;
+        else if (accept("short"))
+            shorts++;
+        else if (accept("char"))
+            chars++;
+        else if (accept("int"))
+            ints++;
+        else if (accept("float"))
+            floats++;
+        else if (accept("double"))
+            doubles++;
+        else if (accept_word("signed"))
+            is_signed++;
+        else if (accept("unsigned"))
+            is_unsigned++;
+        else if (accept("__int128"))
+            wide++;
+        else if (accept_marked("complex") || accept("_Complex")
+                 || accept("_Float16") || accept("_Float128")
+                 || accept("__float128") || accept("_Float64x"))
+            strange = true;
+        else if (accept("_Float32"))
+            floats++;
+        else if (accept("_Float64") || accept("_Float32x"))
+            doubles++;
+        else if (plain && accept("void"))
+            t = new_type(VOID);
+        else if (plain && (accept("_Bool") || accept("bool")))
+            t = new_type(BOOL);
+        else if (plain && accept("__builtin_va_list"))
+            t = new_type(VA_LIST);
+        else if (plain && accept("struct"))
+            t = record_type(false);
+        else if (plain && accept("union"))
+            t = record_type(true);
+        else if (plain && accept("enum"))
+            t = enum_type();
+        else if (is("typeof") || is("__typeof__") || is("_Atomic"))
+            fail("typeof or _Atomic");
+        else if (plain && is_alias(peek()))
+        {
+            Item *i = find_item(next()->text);
+
+            t = to_type(NAMED, i->type);
+            t->alias = i->alias;
+        }
+        else
+            break;
+    }
+    if (strange)
+        t = number_type(STRANGE, 0, false);
+    else if (floats)
+        t = number_type(FLOAT, 4, true);
+    else if (doubles)
+        t = number_type(longs ? STRANGE : FLOAT, longs ? 16 : 8, true);
+    else if (longs || shorts || chars || ints || is_signed || is_unsigned
+             || wide)
+        t = number_type(INT, wide ? 16 : longs ? 8 : shorts ? 2
+                        : chars ? 1 : 4,
+                        chars ? is_signed > 0 : !is_unsigned);
+    if (!t)
+        fail("no type");
+    if (a->mode)
+        t = mode_type(a->mode, real(t));
+    if (a->vector)
+        t = vector_type(t, a->vector);
+    a->vector = 0;                    /* not that of each declarator too */
+    if (is_const || is_volatile)
+        t = qualify(t, is_const, is_volatile);
+    return t;
+}
+
+void align_as(Attributes *a)
+{
+    int align;
+
+    expect("(");
+    align = begins_type() ? layout_of(type_name()).align
+        : (int)constant_integer();
+    expect(")");
+    if (align > a->align)
+        a->align = align;
+}
+
+export Type *qualify(Type *t, bool is_const, bool is_volatile)
+{
+    Type *copy = need(sizeof(Type));
+
+    *copy = *t;
+    copy->is_const |= is_const;
+    copy->is_volatile |= is_volatile;
+    return copy;
+}
+
+Type *declarator(Type *t, const char **name)
+{
+    Attributes a = { false };
+    int inner, end;
+
+    attributes(&a);
+    while (accept("*"))
+    {
+        t = to_type(POINTER, t);
+        for (;;)
+        {
+            if (accept_word("const"))
+                t->is_const = true;
+            else if (accept_word("volatile"))
+                t->is_volatile = true;
+            else if (accept_word("restrict"))
+                t->is_restrict = true;
+            else if (!accept("_Nullable") && !accept("_Nonnull"))
+                break;
+        }
+        attributes(&a);
+    }
+    if (is("(") && !is_parameters())
+    {
+        in_parameter = false;
+        inner = at;
+        skip_brackets();
+        t = suffixes(t);
+        end = at;
+        at = inner + 1;
+        t = declarator(t, name);
+        expect(")");
+        at = end;
+        return t;
+    }
+    if (peek()->kind == tokens::NAME && name)
+        *name = next()->text;
+    return suffixes(t);
+}
+
+/* Is the ( here the beginning of a list of parameters? */
+bool is_parameters(void)
+{
+    int here_ = at;
+    bool yes;
+
+    at++;
+    yes = is(")") || is("...") || (begins_type() && !is("__attribute__"));
+    at = here_;
+    return yes;
+}
+
+Type *suffixes(Type *t)
+{
+    Type *whole;
+
+    if (is("[") && in_parameter)
+    {
+        in_parameter = false;
+        skip_brackets();
+        return to_type(ARRAY, suffixes(t));
+    }
+    if (is("[") && !is_text(peek_at(1), "["))
+    {
+        long count = -1;
+
+        next();
+        while (accept("static") || accept_word("const")
+               || accept_word("restrict")) {}
+        if (is("*") && is_text(peek_at(1), "]"))
+            next();
+        if (!is("]"))
+            count = constant_integer();
+        expect("]");
+        whole = to_type(ARRAY, suffixes(t));
+        whole->count = count;
+        return whole;
+    }
+    if (accept("("))
+    {
+        in_parameter = false;
+        whole = new_type(FUNCTION);
+        parameters(whole);
+        whole->base = suffixes(t);
+        return whole;
+    }
+    return t;
+}
+
+void parameters(Type *f)
+{
+    bool is_typedef, is_extern, is_inline, is_local;
+
+    if (accept(")"))
+        return;
+    if (is("void") && is_text(peek_at(1), ")"))
+    {
+        at += 2;
+        return;
+    }
+    do
+    {
+        Attributes a = { false };
+        Parameter p = { NULL };
+
+        if (accept("..."))
+        {
+            f->is_variadic = true;
+            break;
+        }
+        p.type = specifiers(&a, &is_typedef, &is_extern, &is_inline,
+                            &is_local);
+        in_parameter = true;
+        p.type = declarator(p.type, &p.name);
+        in_parameter = false;
+        attributes(&a);
+        if (a.vector)
+            p.type = vector_type(p.type, a.vector);
+        if (p.type->kind == ARRAY)
+            p.type = to_type(POINTER, p.type->base);
+        else if (p.type->kind == FUNCTION)
+            p.type = to_type(POINTER, p.type);
+        f->parameters = grow(f->parameters, f->parameter_count,
+                             sizeof(Parameter));
+        f->parameters[f->parameter_count++] = p;
+    } while (accept(","));
+    expect(")");
+}
+
+/* A type in a cast or a sizeof. */
+export Type *type_name(void)
+{
+    Attributes a = { false };
+    bool is_typedef, is_extern, is_inline, is_local;
+    Type *t = specifiers(&a, &is_typedef, &is_extern, &is_inline, &is_local);
+
+    return declarator(t, NULL);
+}
+
+/* ---- declarations ---- */
+
+bool skip_assertion(void)
+{
+    if (!accept("_Static_assert") && !accept("static_assert"))
+        return false;
+    skip_brackets();
+    accept(";");
+    return true;
+}
+
+void pragma_pack(const char *s)
+{
+    const char *digits = s + strcspn(s, "0123456789");
+    int n = atoi(digits);
+
+    if (strstr(s, "push") && pack_count < (int)len(packs))
+        packs[pack_count++] = pack;
+    if (strstr(s, "pop"))
+        pack = pack_count > 0 ? packs[--pack_count] : 0;
+    else if (*digits || !strstr(s, "push"))
+        pack = n;
+}
+
+void declaration(void)
+{
+    Attributes a = { false };
+    bool is_typedef, is_extern, is_inline, is_local;
+    Type *base;
+
+    if (accept(";") || skip_assertion())
+        return;
+    if (is("asm") || is("__asm__"))
+    {
+        next();
+        skip_brackets();
+        return;
+    }
+    base = specifiers(&a, &is_typedef, &is_extern, &is_inline, &is_local);
+    if (accept(";"))
+        return;
+    do
+    {
+        Attributes own = a;
+        const char *name = NULL;
+        Type *t = declarator(base, &name);
+        const File *file = peek()->file;
+
+        attributes(&own);
+        if (own.vector || own.mode)
+            t = own.vector ? vector_type(t, own.vector)
+                : mode_type(own.mode, real(t));
+        if (!name)
+            fail("a declaration without a name");
+        declare(name, t, &own, is_typedef, is_inline, is_local);
+        items.all[items.count - 1]->file = file;
+        if (is("{"))
+        {
+            /* one that was declared before is also in the library */
+            Item *i = items.all[items.count - 1], *old = i->earlier;
+
+            if (old && old->what == FUNCTION_ITEM)
+                put(&ordinary, name, old);
+            i->what = INLINE;
+            skip_brackets();
+            return;
+        }
+        if (accept("="))
+            initializer(items.all[items.count - 1]);
+    } while (accept(","));
+    expect(";");
+}
+
+void declare(const char *name, Type *t, const Attributes *a, bool is_typedef,
+           bool is_inline, bool is_local)
+{
+    bool is_function = real(t)->kind == FUNCTION;
+    Item *i = new_item(is_typedef ? ALIAS : is_function ? FUNCTION_ITEM
+                       : OBJECT, name);
+
+    i->type = t;
+    i->is_noreturn = a->is_noreturn;
+    i->is_nodiscard = a->is_nodiscard;
+    i->is_thread_local = is_local;
+    i->format = a->format;
+    i->label = a->label;
+    if (is_typedef)
+    {
+        i->alias = need(sizeof(Alias));
+        i->alias->type = t;
+        i->alias->name = name;
+        i->alias->align = a->align;
+    }
+    else if (is_inline)
+    {
+        i->what = INLINE;
+    }
+    /* what an earlier declaration said remains true */
+    Item *old = find(&ordinary, name);
+    if (old && old->what == i->what && !is_typedef)
+    {
+        i->is_noreturn |= old->is_noreturn;
+        i->is_nodiscard |= old->is_nodiscard;
+        if (!i->format)
+            i->format = old->format;
+        if (!i->label)
+            i->label = old->label;
+    }
+    i->earlier = old;
+    if (!old || old->what != ALIAS || !is_typedef)
+        put(&ordinary, name, i);
+}
+
+/* `static const int LIMIT = 5;` is a constant of the module. */
+void initializer(Item *i)
+{
+    if (i->type->is_const && !is("{") && real(i->type)->kind != ARRAY)
+    {
+        i->constant = need(sizeof(Value));
+        *i->constant = constant_value();
+        i->what = OBJECT;
+        return;
+    }
+    i->what = INLINE;
+    while (!is(",") && !is(";"))
+        if (is("{") || is("(") || is("["))
+            skip_brackets();
+        else if (next()->kind == tokens::END)
+            fail("no ;");
+}
+
+/* After an error: behind the end of the declaration that began at `from`. */
+void skip_declaration(int from)
+{
+    int depth = 0;
+
+    at = from;
+    while (peek()->kind != tokens::END)
+    {
+        const Token *t = next();
+
+        if (t->kind != tokens::SIGN)
+            continue;
+        if (strchr("([{", t->text[0]))
+            depth++;
+        else if (strchr(")]}", t->text[0]) && --depth == 0
+                 && t->text[0] == '}' && !continues())
+            return;
+        else if (depth <= 0 && t->text[0] == ';')
+            return;
+    }
+}
+
+/* Is a } here not the end of a declaration, but of its type? */
+bool continues(void)
+{
+    return is(";") || is(",") || is("*") || is("__attribute__")
+        || (peek()->kind == tokens::NAME
+            && (is_text(peek_at(1), ";") || is_text(peek_at(1), ",")
+                || is_text(peek_at(1), "[")));
+}
+
+export void read_declarations(const Source *s)
+{
+    volatile int start = 0;
+
+    source = s;
+    at = 0;
+    while (peek()->kind != tokens::END)
+    {
+        start = at;
+        if (peek()->kind == tokens::PACK)
+        {
+            pragma_pack(next()->text);
+        }
+        else if (setjmp(recovery) == 0)
+        {
+            declaration();
+        }
+        else
+        {
+            failures.all = grow(failures.all, failures.count,
+                                sizeof(Failure));
+            failures.all[failures.count++] = (Failure){
+                &source->tokens[start], message
+            };
+            skip_declaration(start);
+        }
+    }
+}
+
+/* The value of the tokens of s from `from` up to a sign `end`. */
+export bool read_value(const Source *s, int from, const char *end,
+                     Value *v)
+{
+    source = s;
+    at = from;
+    if (setjmp(recovery) != 0)
+        return false;
+    *v = constant_value();
+    return is(end);
+}

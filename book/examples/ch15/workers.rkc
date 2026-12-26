@@ -1,0 +1,63 @@
+// A queue of work: one thread fills it, three empty it.
+import std;
+
+enum { ROOM = 8, WORKERS = 3, JOBS = 20 };
+
+int queue[ROOM], count, first;
+bool closed;
+pthread_mutex_t lock;
+pthread_cond_t changed;
+long sum_of_squares;
+
+void put(int job)
+{
+    pthread_mutex_lock(&lock);
+    defer pthread_mutex_unlock(&lock);
+    while (count == ROOM)
+        pthread_cond_wait(&changed, &lock);
+    queue[(first + count++) % ROOM] = job;
+    pthread_cond_broadcast(&changed);
+}
+
+// The next job; false when there will be no more.
+bool get(int *job)
+{
+    pthread_mutex_lock(&lock);
+    defer pthread_mutex_unlock(&lock);
+    while (count == 0 && !closed)
+        pthread_cond_wait(&changed, &lock);
+    if (count == 0)
+        return false;
+    *job = queue[first];
+    first = (first + 1) % ROOM;
+    count--;
+    pthread_cond_broadcast(&changed);
+    return true;
+}
+
+void *worker(void *unused)
+{
+    int job = 0;
+
+    while (get(&job))
+        atomic_fetch_add(&sum_of_squares, (long)job * job);
+    return unused;
+}
+
+int main(void)
+{
+    pthread_t threads[WORKERS];
+
+    for (int i = 0; i < WORKERS; i++)
+        pthread_create(&threads[i], NULL, worker, NULL);
+    for (int job = 1; job <= JOBS; job++)
+        put(job);
+    pthread_mutex_lock(&lock);
+    closed = true;
+    pthread_cond_broadcast(&changed);
+    pthread_mutex_unlock(&lock);
+    for (int i = 0; i < WORKERS; i++)
+        pthread_join(threads[i], NULL);
+    printf("the squares of 1 to %v add up to %v\n", JOBS, sum_of_squares);
+    return 0;
+}

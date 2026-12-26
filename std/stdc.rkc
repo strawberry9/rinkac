@@ -1,0 +1,42 @@
+/* std::stdc - the C standard library
+ *
+ * Only what ISO C has, in an edition up to C11, is here; what came later or
+ * from elsewhere is in std::posix or std::rinka.  It is complete, but for the
+ * parts that docs/library.md lists with the reasons, and does not grow.  The
+ * modules are subjects and not C's headers, whose names some functions have
+ * too. */
+export module core "stdc/core.rkc";
+export module limits "stdc/limits.rkc";
+export module errors "stdc/errors.rkc";
+export module memory "stdc/memory.rkc";
+export module text "stdc/text.rkc";
+export module io "stdc/io.rkc";
+export module fs "stdc/fs.rkc";
+export module math "stdc/math.rkc";
+export module random "stdc/random.rkc";
+export module collections "stdc/collections.rkc";
+export module date "stdc/date.rkc";
+export module env "stdc/env.rkc";
+export module process "stdc/process.rkc";
+export module signals "stdc/signals.rkc";
+export module jumps "stdc/jumps.rkc";
+export module locale "stdc/locale.rkc";
+export module atomics "stdc/atomics.rkc";
+
+export import std::stdc::core;
+export import std::stdc::limits;
+export import std::stdc::errors;
+export import std::stdc::memory;
+export import std::stdc::text;
+export import std::stdc::io;
+export import std::stdc::fs;
+export import std::stdc::math;
+export import std::stdc::random;
+export import std::stdc::collections;
+export import std::stdc::date;
+export import std::stdc::env;
+export import std::stdc::process;
+export import std::stdc::signals;
+export import std::stdc::jumps;
+export import std::stdc::locale;
+export import std::stdc::atomics;

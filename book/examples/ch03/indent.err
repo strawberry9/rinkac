@@ -1,0 +1,3 @@
+indent.rkc:9:9: error: this looks like a part of the 'if' before it, and is none: without braces, one statement belongs to the 'if'
+    passed = passed + 1;
+    ^

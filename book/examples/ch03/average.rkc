@@ -1,0 +1,22 @@
+// The average of five readings: a loop that counts.
+import std;
+
+int main(void)
+{
+    int count = 0, total = 0;
+
+    while (count < 5)
+    {
+        int reading = 0;
+
+        if (scanf("%d", &reading) != 1)
+        {
+            printf("A reading is missing.\n");
+            return 1;
+        }
+        total = total + reading;
+        count = count + 1;
+    }
+    printf("total %v, average %.2f\n", total, (double)total / count);
+    return 0;
+}

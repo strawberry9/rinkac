@@ -1,0 +1,273 @@
+/* C's types and how they lie in memory. */
+import std;
+import text;
+
+export typedef enum
+{
+    VOID, BOOL, INT, FLOAT, VA_LIST, POINTER, ARRAY, FUNCTION, RECORD, ENUM,
+    NAMED,
+    VECTOR,                           /* 16 bytes: `count` numbers of `base` */
+    STRANGE,                          /* RinkaC has no such type */
+} Kind;
+
+export typedef struct Type Type;
+export struct Type
+{
+    Kind kind;
+    bool is_const, is_volatile, is_restrict;
+    bool is_signed;
+    int bytes;                 /* INT, FLOAT, STRANGE */
+    long count;                 /* ARRAY; -1: not known.  VECTOR */
+    Type *base;                /* POINTER, ARRAY, FUNCTION, NAMED, VECTOR */
+    Parameter *parameters;
+    int parameter_count;
+    bool is_variadic;
+    Record *record;
+    Enum *enumeration;
+    Alias *alias;              /* NAMED */
+};
+
+export typedef struct
+{
+    const char *name;            /* or NULL */
+    Type *type;
+} Parameter;
+
+export typedef struct
+{
+    const char *name;            /* or NULL */
+    Type *type;
+    int bits;                  /* -1: not a bit-field */
+    int align;                 /* that it asks for, or 0 */
+} Member;
+
+export typedef struct
+{
+    const char *tag;             /* or NULL */
+    const char *name;            /* in the module, as `struct point` or the
+                                  * name of its typedef; NULL if none */
+    bool is_typedef;             /* it has no tag, and a typedef names it */
+    bool is_union, is_complete, is_needed, is_from_std;
+    bool is_packed;
+    int pack;                  /* #pragma pack, or 0 */
+    int align;                 /* that it asks for, or 0 */
+    Member *members;
+    int count;
+} Record;
+
+export typedef struct
+{
+    const char *name;
+    long value;
+    bool is_unsigned;          /* and too large for value */
+} Constant;
+
+export typedef struct
+{
+    const char *tag, *name;      /* as for a Record */
+    bool is_typedef;
+    bool is_needed, is_complete;
+    Constant *constants;
+    int count;
+} Enum;
+
+/* Can RinkaC's enum have it? */
+export bool fits(const Constant *c)
+{
+    return !c->is_unsigned && c->value >= INT_MIN && c->value <= INT_MAX;
+}
+
+/* The type of C's constants: int, or for all of e a larger one. */
+export Type *constant_type(const Enum *e)
+{
+    bool all_fit = true, is_signed = false, is_long = false;
+
+    for (int i = 0; i < e->count; i++)
+    {
+        const Constant *c = &e->constants[i];
+
+        all_fit &= fits(c);
+        is_signed |= c->value < 0 && !c->is_unsigned;
+        is_long |= c->is_unsigned || c->value > UINT_MAX || c->value < INT_MIN;
+    }
+    for (int i = 0; i < e->count; i++)
+        is_long |= is_signed && e->constants[i].value > INT_MAX;
+    return number_type(INT, is_long ? 8 : 4, is_signed || all_fit);
+}
+
+/* a typedef */
+export typedef struct
+{
+    const char *name;            /* in the module */
+    Type *type;
+    int align;                 /* that it asks for, or 0 */
+    bool is_needed;
+    const char *rinka;           /* its name in std, if std has the type */
+} Alias;
+
+export Type *new_type(Kind kind)
+{
+    Type *t = need(sizeof(Type));
+
+    t->kind = kind;
+    return t;
+}
+
+export Type *to_type(Kind kind, Type *base)
+{
+    Type *t = new_type(kind);
+
+    t->base = base;
+    t->count = -1;
+    return t;
+}
+
+export Type *number_type(Kind kind, int bytes, bool is_signed)
+{
+    Type *t = new_type(kind);
+
+    t->bytes = bytes;
+    t->is_signed = is_signed;
+    return t;
+}
+
+/* The type behind typedefs. */
+export Type *real(Type *t)
+{
+    while (t->kind == NAMED)
+        t = t->base;
+    return t;
+}
+
+/* Is a vector in t, which is not behind a pointer? */
+export bool has_vector(Type *t)
+{
+    t = real(t);
+    if (t->kind == RECORD)
+        for (int i = 0; i < t->record->count; i++)
+            if (has_vector(t->record->members[i].type))
+                return true;
+    return t->kind == VECTOR || (t->kind == ARRAY && has_vector(t->base));
+}
+
+export typedef struct
+{
+    long size;
+    int align;
+    bool is_known;
+} Layout;
+
+export Layout layout_of(Type *t)
+{
+    Layout a = { 0, 1, true };
+
+    switch (t->kind)
+    {
+    case VOID: case FUNCTION:
+        a.size = 1;                   /* for gcc */
+        break;
+    case BOOL:
+        a.size = 1;
+        break;
+    case INT: case FLOAT: case STRANGE:
+        a.size = t->bytes;
+        a.align = t->bytes ? t->bytes : 1;
+        a.is_known = t->bytes > 0;
+        break;
+    case ENUM:
+        a = (Layout){ 4, 4, true };
+        break;
+    case VA_LIST:
+        a = (Layout){ 24, 8, true };
+        break;
+    case VECTOR:
+        a = (Layout){ 16, 16, true };
+        break;
+    case POINTER:
+        a = (Layout){ 8, 8, true };
+        break;
+    case ARRAY:
+        a = layout_of(t->base);
+        if (t->count < 0)
+            a.is_known = false;
+        a.size *= t->count > 0 ? t->count : 0;
+        break;
+    case NAMED:
+        a = layout_of(t->base);
+        if (t->alias->align)
+            a.align = t->alias->align;
+        break;
+    case RECORD:
+        a = layout_of_record(t->record);
+        break;
+    }
+    return a;
+}
+
+/* The alignment of a member, and whether RinkaC has to be told. */
+export int member_align(const Record *r, const Member *m)
+{
+    int align = layout_of(m->type).align;
+
+    if (r->is_packed)
+        align = 1;
+    if (r->pack && align > r->pack)
+        align = r->pack;
+    if (m->align > align)
+        align = m->align;
+    return align;
+}
+
+export long offset_of(const Record *r, int which)
+{
+    return place(r, which).size;
+}
+
+export Layout layout_of_record(const Record *r)
+{
+    Layout a = place(r, r->count);
+
+    if (r->align > a.align)
+        a.align = r->align;
+    a.size = (a.size + a.align - 1) / a.align * a.align;
+    a.is_known &= r->is_complete;
+    return a;
+}
+
+/* The layout of the members before `which`; for a member, its offset. */
+Layout place(const Record *r, int which)
+{
+    long bits = 0, longest = 0;
+    Layout all = { 0, 1, true };
+
+    for (int i = 0; i <= which; i++)
+    {
+        if (i == r->count)
+            break;
+        const Member *m = &r->members[i];
+        Layout a = layout_of(m->type);
+        long align = member_align(r, m), unit = a.size * 8;
+
+        if (r->is_union)
+            bits = 0;
+        if (m->bits < 0)
+            bits = (bits + align * 8 - 1) / (align * 8) * align * 8;
+        else if (m->bits == 0)
+            bits = (bits + unit - 1) / unit * unit;
+        else if (!r->is_packed && !r->pack
+                 && bits / unit != (bits + m->bits - 1) / unit)
+            bits = (bits + unit - 1) / unit * unit;
+        if (i == which)
+            return (Layout){ bits / 8, 1, true };
+        bits += m->bits < 0 ? a.size * 8 : m->bits;
+        if (bits > longest)
+            longest = bits;
+        if (m->bits < 0 || m->name)
+            all.align = align > all.align ? (int)align : all.align;
+        /* an array of unknown size may end a structure */
+        if (!a.is_known && !(real(m->type)->kind == ARRAY))
+            all.is_known = false;
+    }
+    all.size = (longest + 7) / 8;
+    return all;
+}

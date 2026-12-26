@@ -1,0 +1,98 @@
+/* std::rinka::memory::arenas - memory that is given back all at once
+ *
+ * An arena hands out blocks that live as long as it does: a tree that a
+ * program builds and drops as a whole, or what one request needs.  A block
+ * costs a few instructions and nothing has to keep track of it.  An Arena of
+ * zeros is an empty one:
+ *
+ *     Arena a = { 0 };
+ *     Node *n = arena_alloc(&a, sizeof(Node));
+ *     ...
+ *     arena_free(&a);
+ *
+ * Like the functions of std::rinka::memory::lists, these do not return without
+ * memory. */
+import std;
+
+typedef struct Chunk Chunk;
+struct Chunk
+{
+    alignas(16) Chunk *before;        /* so that the bytes after it are */
+};
+
+export typedef struct
+{
+    size_t used;                /* the bytes of all its blocks */
+    Chunk *chunks;                    /* the newest first */
+    char *next;                         /* what is free in it */
+    size_t left;
+} Arena;
+
+const size_t CHUNK = 65536 - 32;       /* with its header, what malloc likes */
+
+/* A block of `size` bytes, which are zero, aligned for any type. */
+export nodiscard void *arena_alloc(Arena *a, size_t size)
+{
+    void *p;
+
+    if (size > SIZE_MAX - 64)
+        no_memory();
+    size = (size + 15) & ~(size_t)15;
+    a->used += size;
+    if (size > a->left)
+    {
+        /* a large block gets a chunk of its own, of its size: the chunk
+         * in use stays in use */
+        bool own = size > CHUNK / 4 && a->chunks;
+        size_t room = own || size > CHUNK ? size : CHUNK;
+        Chunk *c = resize(NULL, sizeof(Chunk) + room);
+
+        if (own)
+        {
+            c->before = a->chunks->before;
+            a->chunks->before = c;
+            return memset(c + 1, 0, size);
+        }
+        c->before = a->chunks;
+        a->chunks = c;
+        a->next = (char *)(c + 1);
+        a->left = room;
+    }
+    p = a->next;
+    a->next += size;
+    a->left -= size;
+    return memset(p, 0, size);
+}
+
+/* A copy of the string s that lives in the arena. */
+export nodiscard char *arena_strdup(Arena *a, const char *s)
+{
+    size_t n = strlen(s) + 1;
+
+    return memcpy(arena_alloc(a, n), s, n);
+}
+
+/* A copy of a slice's bytes that lives in the arena.  A zero is behind it, so
+ * that its ptr is a string. */
+export nodiscard char[] arena_copy(Arena *a, const char[] s)
+{
+    char *copy = arena_alloc(a, s.len + 1);
+
+    memcpy(copy, s.ptr, s.len);
+    return copy[..s.len];
+}
+
+/* Give back all blocks; the arena is empty then and can be used again. */
+export void arena_free(Arena *a)
+{
+    Chunk *before;
+
+    for (Chunk *c = a->chunks; c; c = before)
+    {
+        before = c->before;
+        free(c);
+    }
+    a->chunks = NULL;
+    a->next = NULL;
+    a->left = a->used = 0;
+}

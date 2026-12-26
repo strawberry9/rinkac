@@ -1,0 +1,16 @@
+// A pointer is another way to a variable.
+import std;
+
+int main(void)
+{
+    int count = 7, other = 100;
+    int *where = &count;
+
+    printf("count is %v, and *where is %v\n", count, *where);
+    *where = 8;                       // changes count
+    printf("count is %v, and *where is %v\n", count, *where);
+    where = &other;                   // now it points elsewhere
+    *where += 1;
+    printf("count is %v, other is %v\n", count, other);
+    return 0;
+}

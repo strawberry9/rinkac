@@ -1,0 +1,439 @@
+/* Showcase: sixty-four bits, one for each square.
+ *
+ * Counts the games of chess: how many ways there are to play 1, 2, 3 ...
+ * moves from a position.  The numbers are known, and a program that makes
+ * any mistake with a rule, be it castling out of a check or a pawn that
+ * takes in passing and uncovers its own king, gets another one.
+ *
+ * Shows: sets of squares as unsigned long, where taking away the lowest bit
+ * and moving all pieces one row are single operations, and lowest_bit of std
+ * is the instruction that finds the next piece; structures as values, so
+ * that a move makes a new position and none is ever taken back; tables
+ * filled once at the start.
+ */
+import std;
+
+typedef enum { PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING } Kind;
+
+typedef enum { PLAIN, TWO_ROWS, IN_PASSING, CASTLING } Special;
+
+const int WHITE = 0, BLACK = 1;
+
+/* a1 is square 0, h1 is 7, and h8 is 63 */
+typedef struct
+{
+    unsigned long pieces[2][6];
+    unsigned long all[2];
+    int to_move;
+    int passing;                      /* the square a pawn has passed, or -1 */
+    unsigned castling;                     /* 1, 2: white, short and long; 4, 8 */
+} Position;
+
+typedef struct
+{
+    char from, to;
+    Kind piece, becomes;
+    Special special;
+} Move;
+
+unsigned long bit(int square)
+{
+    return (unsigned long)1 << square;
+}
+
+/* ------------------------------------------------------------------ tables */
+
+/* The squares a piece on a square reaches on an empty board: a knight, a
+ * king, a pawn that takes, and a piece that slides in one of 8 directions,
+ * of which the first 4 go to higher squares. */
+unsigned long knight[64], king[64], pawn_takes[2][64], ray[8][64];
+unsigned keeps[64];                        /* the castling that a move here leaves */
+
+const signed char STEPS[8][2] = {
+    { 0, 1 }, { 1, 1 }, { 1, 0 }, { -1, 1 },
+    { 0, -1 }, { -1, -1 }, { -1, 0 }, { 1, -1 },
+};
+const signed char JUMPS[8][2] = {
+    { 1, 2 }, { 2, 1 }, { 2, -1 }, { 1, -2 },
+    { -1, -2 }, { -2, -1 }, { -2, 1 }, { -1, 2 },
+};
+
+bool on_board(int column, int row)
+{
+    return column >= 0 && column < 8 && row >= 0 && row < 8;
+}
+
+void fill_tables(void)
+{
+    for (int s = 0; s < 64; s++)
+    {
+        int column = s % 8, row = s / 8;
+
+        for (int d = 0; d < 8; d++)
+        {
+            int c = column + STEPS[d][0], r = row + STEPS[d][1];
+
+            if (on_board(c, r))
+                king[s] |= bit(r * 8 + c);
+            for (; on_board(c, r); c += STEPS[d][0], r += STEPS[d][1])
+                ray[d][s] |= bit(r * 8 + c);
+            c = column + JUMPS[d][0];
+            r = row + JUMPS[d][1];
+            if (on_board(c, r))
+                knight[s] |= bit(r * 8 + c);
+        }
+        for (int side = -1; side <= 1; side += 2)
+        {
+            if (on_board(column + side, row + 1))
+                pawn_takes[WHITE][s] |= bit(s + 8 + side);
+            if (on_board(column + side, row - 1))
+                pawn_takes[BLACK][s] |= bit(s - 8 + side);
+        }
+        keeps[s] = 15;
+    }
+    keeps[0] = 15 & ~2;               /* a rook's corner, or a king's square */
+    keeps[4] = 15 & ~3;
+    keeps[7] = 15 & ~1;
+    keeps[56] = 15 & ~8;
+    keeps[60] = 15 & ~12;
+    keeps[63] = 15 & ~4;
+}
+
+/* Where a piece that slides gets to from a square, when these squares are
+ * occupied: as far as the first of them in each direction, and onto it. */
+unsigned long slides(int square, unsigned long occupied, int first, int step)
+{
+    unsigned long reached = 0;
+
+    for (int d = first; d < 8; d += step)
+    {
+        unsigned long way = ray[d][square], stops = way & occupied;
+
+        if (stops)
+            way ^= ray[d][d < 4 ? lowest_bit(stops) : highest_bit(stops)];
+        reached |= way;
+    }
+    return reached;
+}
+
+unsigned long bishop(int square, unsigned long occupied)
+{
+    return slides(square, occupied, 1, 2);
+}
+
+unsigned long rook(int square, unsigned long occupied)
+{
+    return slides(square, occupied, 0, 2);
+}
+
+/* Could a piece of this colour take what stands on the square? */
+bool attacked(const Position *p, int square, int by)
+{
+    const unsigned long *theirs = &p->pieces[by][0];
+    unsigned long occupied = p->all[0] | p->all[1];
+
+    return (pawn_takes[by ^ 1][square] & theirs[PAWN]) != 0
+        || (knight[square] & theirs[KNIGHT]) != 0
+        || (king[square] & theirs[KING]) != 0
+        || (bishop(square, occupied) & (theirs[BISHOP] | theirs[QUEEN])) != 0
+        || (rook(square, occupied) & (theirs[ROOK] | theirs[QUEEN])) != 0;
+}
+
+/* ------------------------------------------------------------------- moves */
+
+typedef struct
+{
+    Move list[256];
+    size_t count;
+} Moves;
+
+void add(Moves *m, int from, int to, Kind piece, Special special)
+{
+    m->list[m->count++] = (Move){ (char)from, (char)to, piece, piece, special };
+}
+
+void add_each(Moves *m, int from, unsigned long targets, Kind piece)
+{
+    for (; targets; targets &= targets - 1)
+        add(m, from, lowest_bit(targets), piece, PLAIN);
+}
+
+/* A pawn's move, which on the last row is four: it becomes another piece. */
+void add_pawn(Moves *m, int from, int to, Special special)
+{
+    if (to >= 8 && to < 56)
+    {
+        add(m, from, to, PAWN, special);
+        return;
+    }
+    for (Kind k = KNIGHT; k <= QUEEN; k++)
+        m->list[m->count++] = (Move){ (char)from, (char)to, PAWN, k, PLAIN };
+}
+
+/* All moves by the rules for the pieces.  Whether one leaves the own king
+ * to be taken is seen after it is made. */
+void moves_of(const Position *p, Moves *m)
+{
+    int us = p->to_move, them = us ^ 1;
+    int forward = us == WHITE ? 8 : -8, home = us == WHITE ? 1 : 6;
+    unsigned long own = p->all[us], other = p->all[them], occupied = own | other;
+
+    m->count = 0;
+    for (unsigned long set = p->pieces[us][PAWN]; set; set &= set - 1)
+    {
+        int from = lowest_bit(set), to = from + forward;
+
+        if (!(occupied & bit(to)))
+        {
+            add_pawn(m, from, to, PLAIN);
+            if (from / 8 == home && !(occupied & bit(to + forward)))
+                add_pawn(m, from, to + forward, TWO_ROWS);
+        }
+        for (unsigned long t = pawn_takes[us][from] & other; t; t &= t - 1)
+            add_pawn(m, from, lowest_bit(t), PLAIN);
+        if (p->passing >= 0 && pawn_takes[us][from] & bit(p->passing))
+            add_pawn(m, from, p->passing, IN_PASSING);
+    }
+    for (unsigned long set = p->pieces[us][KNIGHT]; set; set &= set - 1)
+        add_each(m, lowest_bit(set), knight[lowest_bit(set)] & ~own, KNIGHT);
+    for (unsigned long set = p->pieces[us][BISHOP]; set; set &= set - 1)
+        add_each(m, lowest_bit(set), bishop(lowest_bit(set), occupied) & ~own, BISHOP);
+    for (unsigned long set = p->pieces[us][ROOK]; set; set &= set - 1)
+        add_each(m, lowest_bit(set), rook(lowest_bit(set), occupied) & ~own, ROOK);
+    for (unsigned long set = p->pieces[us][QUEEN]; set; set &= set - 1)
+        add_each(m, lowest_bit(set),
+                 (bishop(lowest_bit(set), occupied) | rook(lowest_bit(set), occupied))
+                 & ~own, QUEEN);
+
+    int at = lowest_bit(p->pieces[us][KING]);
+
+    add_each(m, at, king[at] & ~own, KING);
+    /* Castling: the squares between king and rook are empty, and the king
+     * is not in check where it stands nor on the square it passes. */
+    if (p->castling & (us == WHITE ? 1 : 4)
+        && !(occupied & (unsigned long)0x60 << 8 * (at / 8))
+        && !attacked(p, at, them) && !attacked(p, at + 1, them))
+        add(m, at, at + 2, KING, CASTLING);
+    if (p->castling & (us == WHITE ? 2 : 8)
+        && !(occupied & (unsigned long)0x0e << 8 * (at / 8))
+        && !attacked(p, at, them) && !attacked(p, at - 1, them))
+        add(m, at, at - 2, KING, CASTLING);
+}
+
+/* The position after a move.  false if the move is none, as it leaves the
+ * king of the one who made it to be taken. */
+bool make(const Position *before, Move m, Position *p)
+{
+    int us = before->to_move, them = us ^ 1;
+    unsigned long to = bit(m.to);
+
+    *p = *before;
+    if (p->all[them] & to)
+        for (Kind k = PAWN; k <= KING; k++)
+            p->pieces[them][k] &= ~to;
+    p->pieces[us][m.piece] ^= bit(m.from);
+    p->pieces[us][m.becomes] |= to;
+    p->passing = -1;
+    switch (m.special)
+    {
+    case TWO_ROWS:
+        p->passing = (m.from + m.to) / 2;
+        break;
+    case IN_PASSING:                  /* the pawn taken is beside, not there */
+        p->pieces[them][PAWN] ^= bit(us == WHITE ? m.to - 8 : m.to + 8);
+        break;
+    case CASTLING:                    /* the rook goes over the king */
+        if (m.to > m.from)
+            p->pieces[us][ROOK] ^= bit(m.to + 1) | bit(m.to - 1);
+        else
+            p->pieces[us][ROOK] ^= bit(m.to - 2) | bit(m.to + 1);
+        break;
+    case PLAIN:
+        break;
+    }
+    p->castling &= keeps[m.from] & keeps[m.to];
+    for (int c = 0; c < 2; c++)
+    {
+        unsigned long all = 0;
+
+        for (Kind k = PAWN; k <= KING; k++)
+            all |= p->pieces[c][k];
+        p->all[c] = all;
+    }
+    p->to_move = them;
+    return !attacked(p, lowest_bit(p->pieces[us][KING]), them);
+}
+
+/* In how many ways can this many moves be played from here? */
+unsigned long count(const Position *p, int depth)
+{
+    Moves m;
+    Position next;
+    unsigned long ways = 0;
+
+    moves_of(p, &m);
+    for (size_t i = 0; i < m.count; i++)
+        if (make(p, m.list[i], &next))
+            ways += depth == 1 ? 1 : count(&next, depth - 1);
+    return ways;
+}
+
+/* ------------------------------------------------------------------- input */
+
+/* A position as it is written down: the rows from the 8th, "/" between
+ * them, digits for empty squares; who is to move; who may castle how; the
+ * square that a pawn has just passed.  NULL, or what is wrong with it. */
+const char *read(const char *text, Position *p)
+{
+    const char *const LETTERS = "pnbrqk", *const RIGHTS = "KQkq";
+    int column = 0, row = 7;
+
+    memset(p, 0, sizeof *p);
+    p->passing = -1;
+    for (; *text && *text != ' '; text++)
+    {
+        const char *which = strchr(LETTERS, tolower(*text));
+
+        if (*text == '/')
+        {
+            if (column != 8 || row == 0)
+                return "a row is not 8 squares";
+            column = 0;
+            row--;
+        }
+        else if (*text >= '1' && *text <= '8')
+            column += *text - '0';
+        else if (which && *which && column < 8)
+            p->pieces[isupper(*text) ? WHITE : BLACK][which - LETTERS]
+                |= bit(row * 8 + column++);
+        else
+            return "no such piece, or too many in a row";
+    }
+    if (row != 0 || column != 8)
+        return "the board is not 8 rows of 8 squares";
+    for (int c = 0; c < 2; c++)
+    {
+        for (Kind k = PAWN; k <= KING; k++)
+            p->all[c] |= p->pieces[c][k];
+        if (!p->pieces[c][KING]
+            || (p->pieces[c][KING] & p->pieces[c][KING] - 1))
+            return "each side has one king";
+    }
+    if (text[0] != ' ' || (text[1] != 'w' && text[1] != 'b') || text[2] != ' ')
+        return "who is to move?";
+    p->to_move = text[1] == 'w' ? WHITE : BLACK;
+    for (text += 3; *text && *text != ' '; text++)
+    {
+        const char *which = strchr(RIGHTS, *text);
+
+        if (which && *which)
+            p->castling |= (unsigned)1 << (which - RIGHTS);
+        else if (*text != '-')
+            return "castling is written KQkq or -";
+    }
+    if (text[0] == ' ' && text[1] >= 'a' && text[1] <= 'h'
+        && (text[2] == '3' || text[2] == '6'))
+        p->passing = (text[2] - '1') * 8 + (text[1] - 'a');
+    return NULL;
+}
+
+void show(const Position *p)
+{
+    for (int row = 7; row >= 0; row--)
+    {
+        printf("    ");
+        for (int s = row * 8; s < row * 8 + 8; s++)
+        {
+            char c = '.';
+
+            for (Kind k = PAWN; k <= KING; k++)
+                if (p->pieces[WHITE][k] & bit(s))
+                    c = "PNBRQK"[k];
+                else if (p->pieces[BLACK][k] & bit(s))
+                    c = "pnbrqk"[k];
+            printf(" %c", c);
+        }
+        printf("\n");
+    }
+}
+
+typedef struct
+{
+    const char *name, *position;
+    unsigned long known[5];                     /* for 1, 2, 3 ... moves; 0 ends them */
+    /* (more are known: 119060324 for 6 moves from the beginning) */
+} Trial;
+
+const Trial TRIALS[] = {
+    { "The beginning of a game",
+      "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq -",
+      { 20, 400, 8902, 197281, 4865609 } },
+    { "Everything at once: castling, pins, pawns about to become queens",
+      "r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq -",
+      { 48, 2039, 97862 } },
+    { "Few pieces, and kings that pawns uncover when they take in passing",
+      "8/2p5/3p4/KP5r/1R3p1k/8/4P1P1/8 w - -",
+      { 14, 191, 2812, 43238, 674624 } },
+    { "A king in check, and pawns before the last row",
+      "r3k2r/Pppp1ppp/1b3nbN/nP6/BBP1P3/q4N2/Pp1P2PP/R2Q1RK1 w kq -",
+      { 6, 264, 9467, 422333 } },
+    { "A pawn that takes and becomes a knight, with check",
+      "rnbq1k1r/pp1Pbppp/2p5/8/2B5/8/PPP1NnPP/RNBQK2R w KQ -",
+      { 44, 1486, 62379 } },
+};
+
+int main(int argc, char **argv)
+{
+    Position p;
+    const char *wrong;
+    int failed = 0;
+
+    fill_tables();
+    if (argc == 3)                    /* perft "POSITION" MOVES */
+    {
+        int moves = 0;
+
+        wrong = read(argv[1], &p);
+        if (wrong || !parse_int(string_slice(argv[2]), &moves) || moves < 1)
+        {
+            fprintf(stderr, "perft: %s\n", wrong ? wrong : "how many moves?");
+            return 2;
+        }
+        show(&p);
+        printf("%v\n", count(&p, moves));
+        return 0;
+    }
+    for (size_t t = 0; t < len(TRIALS); t++)
+    {
+        const Trial *trial = &TRIALS[t];
+
+        wrong = read(trial->position, &p);
+        printf("%s\n", trial->name);
+        if (wrong)
+        {
+            printf("    %s\n", wrong);
+            failed++;
+            continue;
+        }
+        show(&p);
+        for (int depth = 1;
+             depth <= len(trial->known) && trial->known[depth - 1]; depth++)
+        {
+            unsigned long ways = count(&p, depth);
+
+            printf("    %d %s: %v", depth, depth == 1 ? "move" : "moves", ways);
+            if (ways != trial->known[depth - 1])
+            {
+                printf(", and not %v", trial->known[depth - 1]);
+                failed++;
+            }
+            printf("\n");
+        }
+        printf("\n");
+    }
+    if (failed)
+        printf("%d numbers are not the known ones\n", failed);
+    else
+        printf("all numbers are the known ones\n");
+    return failed ? 1 : 0;
+}

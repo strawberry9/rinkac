@@ -1,0 +1,16 @@
+// Functions with C's names.
+import std;
+
+extern long labs(long n);             // exists elsewhere: C's labs
+
+// C code can declare and call this as `long rinka_twice(long)`.
+extern long rinka_twice(long n)
+{
+    return 2 * n;
+}
+
+int main(void)
+{
+    printf("%v\n", rinka_twice(labs(-21)));
+    return 0;
+}

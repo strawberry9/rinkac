@@ -1,0 +1,17 @@
+// What 1000.00 becomes at 5 % a year.
+import std;
+
+int main(void)
+{
+    double amount = 1000.0;
+    const double RATE = 0.05;
+
+    printf("%4s %10s\n", "year", "amount");
+    for (int year = 1; year <= 10; year++)
+    {
+        amount += amount * RATE;
+        if (year % 2 == 0)
+            printf("%4d %10.2f\n", year, amount);
+    }
+    return 0;
+}

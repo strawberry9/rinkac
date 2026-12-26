@@ -1,0 +1,2 @@
+endless.rkc:5: the stack is full: does a function call itself without end?
+Segmentation fault

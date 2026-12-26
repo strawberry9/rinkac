@@ -1,0 +1,12 @@
+import std;
+
+long count_down(long n)
+{
+    return n + count_down(n - 1);
+}
+
+int main(void)
+{
+    printf("%v\n", count_down(10));
+    return 0;
+}

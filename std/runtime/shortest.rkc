@@ -1,0 +1,146 @@
+/* std::runtime::shortest - what %v prints for a floating-point number
+ *
+ * It is the shortest decimal number that reads back as the same value, and
+ * the nearest of those.  The compiler calls these functions, also in
+ * programs that are linked with glibc, so nothing here may need more of std
+ * than std::runtime::digits. */
+import std;
+import std::runtime::digits::decimal_digits;
+import std::runtime::digits::parse_float;
+import std::runtime::digits::MAX_DIGITS;
+
+/* Does 0.d[0]d[1]...d[n-1] * 10^(exp + 1) read back as v? */
+bool reads_as(const char *d, int n, int exp, f80 v, int bits)
+{
+    char s[32], *p;
+    int e;
+
+    p = s;
+    *p++ = '.';
+    memcpy(p, d, (size_t)n);
+    p += n;
+    *p++ = 'e';
+    e = exp + 1;
+    if (e < 0)
+    {
+        *p++ = '-';
+        e = -e;
+    }
+    *p++ = (char)('0' + e / 100);
+    *p++ = (char)('0' + e / 10 % 10);
+    *p++ = (char)('0' + e % 10);
+    *p = 0;
+    return parse_float(s, NULL, bits) == v;
+}
+
+/* Cut the digits of v > 0 as far as they still read back; returns how many
+ * are left. */
+int shorten(char *d, int n, int *exp, f80 v, int bits, int least)
+{
+    char down[20], up[20];
+    int k, i, e, half;
+    bool is_up;
+
+    for (k = least; k < n; k++)
+    {
+        memcpy(down, d, (size_t)k);
+        memcpy(up, d, (size_t)k);
+        for (i = k - 1; i >= 0 && up[i] == '9'; i--)
+            up[i] = '0';
+        e = *exp;
+        if (i >= 0)
+        {
+            up[i]++;
+        }
+        else
+        {
+            up[0] = '1';
+            e++;
+        }
+        half = d[k] != '5' ? d[k] - '5' : n > k + 1 ? 1 : 0;
+        is_up = half > 0 || (half == 0 && (d[k - 1] & 1));
+        for (i = 0; i < 2; i++, is_up = !is_up)
+            if (reads_as(is_up ? up : down, k, is_up ? e : *exp, v, bits))
+            {
+                memcpy(d, is_up ? up : down, (size_t)k);
+                if (is_up)
+                    *exp = e;
+                while (d[k - 1] == '0')
+                    k--;
+                return k;
+            }
+    }
+    return n;
+}
+
+char *number(char *out, f80 v, int bits, int least)
+{
+    char d[MAX_DIGITS], *p;
+    int n, exp, i, last, saved;
+
+    p = out;
+    if (v < 0)
+    {
+        *p++ = '-';
+        v = -v;
+    }
+    saved = errno;
+    n = decimal_digits(v, d, &exp);
+    n = shorten(d, n, &exp, v, bits, least);
+    errno = saved;
+    if (exp > -7 && exp < 21)
+    {
+        last = n - 1 - exp;           /* the places after the point */
+        if (last < 1)
+            last = 1;
+        for (i = exp < 0 ? 0 : exp; i >= -last; i--)
+        {
+            if (i == -1)
+                *p++ = '.';
+            *p++ = exp - i >= 0 && exp - i < n ? d[exp - i] : (char)'0';
+        }
+    }
+    else
+    {
+        *p++ = d[0];
+        *p++ = '.';
+        if (n == 1)
+            *p++ = '0';
+        memcpy(p, d + 1, (size_t)(n - 1));
+        p += n - 1;
+        *p++ = 'e';
+        if (exp < 0)
+        {
+            *p++ = '-';
+            exp = -exp;
+        }
+        if (exp >= 100)
+            *p++ = (char)('0' + exp / 100);
+        if (exp >= 10)
+            *p++ = (char)('0' + exp / 10 % 10);
+        *p++ = (char)('0' + exp % 10);
+    }
+    *p = 0;
+    return out;
+}
+
+/* Each writes the text of v to out, which has room for 32 characters, and
+ * returns it. */
+export char *f64_text(char *out, double v)
+{
+    if (v != v)
+        return strcpy(out, "NaN");
+    if (v > DBL_MAX || v < -DBL_MAX)
+        return strcpy(out, v > 0 ? "inf" : "-inf");
+    if (v == 0)
+        return strcpy(out, 1 / v > 0 ? "0.0" : "-0.0");
+    /* any 15 digits survive, unless the number is subnormal */
+    return number(out, v, 53, v < DBL_MIN && v > -DBL_MIN ? 1 : DBL_DIG);
+}
+
+export char *f32_text(char *out, float v)
+{
+    if (v != v || v == 0 || v > FLT_MAX || v < -FLT_MAX)
+        return f64_text(out, v);
+    return number(out, v, 24, v < FLT_MIN && v > -FLT_MIN ? 1 : FLT_DIG);
+}

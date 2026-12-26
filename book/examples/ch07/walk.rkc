@@ -1,0 +1,17 @@
+// Walking through an array with a pointer.
+import std;
+
+int main(void)
+{
+    int heights[] = { 154, 162, 171, 180, 149 };
+    const int *p = heights;           // the same as &heights[0]
+    const int *tallest = p;
+
+    for (; p < &heights[len(heights)]; p++)
+        if (*p > *tallest)
+            tallest = p;
+    printf("the tallest is %v cm, at index %v\n", *tallest, tallest - heights);
+    p = heights + 1;
+    printf("p[0] is %v, p[2] is %v, *(p + 3) is %v\n", p[0], p[2], *(p + 3));
+    return 0;
+}

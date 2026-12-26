@@ -1,0 +1,119 @@
+/* std::posix::threads::attributes - how a thread is to be, and how it is */
+import std;
+import std::posix::threads::Thread;
+import std::posix::threads::JOINABLE;
+import std::posix::threads::DETACHED;
+import std::posix::threads::SIGNALS;
+import std::posix::threads::GUARD;
+
+/* as large as the C library's */
+export typedef struct
+{
+    size_t stack_size;         /* 0: as most have */
+    void *stack;              /* only what pthread_getattr_np says */
+    int state;
+    int unused[9];
+} pthread_attr_t;
+
+export const int PTHREAD_CREATE_JOINABLE = 0, PTHREAD_CREATE_DETACHED = 1;
+export const size_t PTHREAD_STACK_MIN = 16384;
+
+export extern int pthread_attr_init(pthread_attr_t *attr)
+{
+    memset(attr, 0, sizeof *attr);
+    return 0;
+}
+export extern int pthread_attr_destroy(pthread_attr_t *attr)
+{
+    return 0;
+}
+export extern int pthread_attr_setstacksize(pthread_attr_t *attr,
+                                           size_t size)
+{
+    if (size < PTHREAD_STACK_MIN)
+        return EINVAL;
+    attr->stack_size = size;
+    return 0;
+}
+export extern int pthread_attr_setdetachstate(pthread_attr_t *attr,
+                                             int state)
+{
+    if (state != JOINABLE && state != DETACHED)
+        return EINVAL;
+    attr->state = state;
+    return 0;
+}
+
+/* The first thread's stack: it ends where its mapping does, and may grow down
+ * as far as the limit says, or to the mapping below it. */
+int first_stack(pthread_attr_t *attr)
+{
+    size_t here = (size_t)&attr, from, to, below = 0;
+    struct rlimit most;
+    char line[256];
+    FILE *f;
+
+    f = fopen("/proc/self/maps", "re");
+    if (!f)
+        return errno;
+    defer fclose(f);
+    while (fgets(line, len(line), f))
+    {
+        if (sscanf(line, "%lx-%lx", &from, &to) != 2)
+            continue;
+        if (here >= to)
+        {
+            below = to;
+            continue;
+        }
+        if (here < from || getrlimit(RLIMIT_STACK, &most) < 0)
+            break;
+        attr->stack_size = most.rlim_cur < to - below ? most.rlim_cur
+            : to - below;
+        attr->stack = (void *)(to - attr->stack_size);
+        return 0;
+    }
+    return ENOENT;
+}
+
+/* What is true of a thread that runs; pthread_attr_getstack has its stack
+ * from there.  It is not of POSIX. */
+export extern int pthread_getattr_np(pthread_t thread,
+                                    pthread_attr_t *attr)
+{
+    Thread *t = (Thread *)thread;
+    int before = errno, why;
+
+    pthread_attr_init(attr);
+    attr->state = atomic_load(&t->state) == DETACHED ? DETACHED : JOINABLE;
+    if (!t->map)
+    {
+        why = first_stack(attr);
+        errno = before;
+        return why;
+    }
+    attr->stack = t->map + SIGNALS + GUARD;
+    attr->stack_size = t->size - SIGNALS - GUARD;
+    return 0;
+}
+
+/* The lowest address of the stack and its size. */
+export extern int pthread_attr_getstack(const pthread_attr_t *attr,
+                                       void **to, size_t *size)
+{
+    *to = attr->stack;
+    *size = attr->stack_size;
+    return 0;
+}
+export extern int pthread_attr_getstacksize(const pthread_attr_t *attr,
+                                           size_t *size)
+{
+    *size = attr->stack_size ? attr->stack_size : 8 * 1024 * 1024;
+    return 0;
+}
+export extern int pthread_attr_getdetachstate(const pthread_attr_t *attr,
+                                             int *state)
+{
+    *state = attr->state;
+    return 0;
+}

@@ -1,0 +1,430 @@
+/* std::posix::sockets::lookup - from names to addresses
+ *
+ * getaddrinfo looks in /etc/hosts and then asks the name servers that
+ * /etc/resolv.conf has.  Services are port numbers, or a few names. */
+import std;
+
+export struct addrinfo
+{
+    int ai_flags;
+    int ai_family;
+    int ai_socktype;
+    int ai_protocol;
+    unsigned ai_addrlen;
+    struct sockaddr *ai_addr;
+    char *ai_canonname;
+    struct addrinfo *ai_next;
+};
+
+export const int AI_PASSIVE = 1, AI_CANONNAME = 2, AI_NUMERICHOST = 4,
+    AI_NUMERICSERV = 0x400;
+export const int EAI_NONAME = -2, EAI_AGAIN = -3, EAI_FAIL = -4,
+    EAI_FAMILY = -6, EAI_SOCKTYPE = -7, EAI_SERVICE = -8, EAI_MEMORY = -10,
+    EAI_SYSTEM = -11;
+
+export extern const char *gai_strerror(int e)
+{
+    switch (e)
+    {
+    case 0: return "Success";
+    case EAI_NONAME: return "Name or service not known";
+    case EAI_AGAIN: return "Temporary failure in name resolution";
+    case EAI_FAIL: return "Non-recoverable failure in name resolution";
+    case EAI_FAMILY: return "ai_family not supported";
+    case EAI_SOCKTYPE: return "ai_socktype not supported";
+    case EAI_SERVICE: return "Servname not supported for ai_socktype";
+    case EAI_MEMORY: return "Memory allocation failure";
+    case EAI_SYSTEM: return "System error";
+    default: return "Unknown error";
+    }
+}
+
+/* What getaddrinfo is after, and what it has found so far. */
+typedef struct
+{
+    int family, kind, protocol;
+    unsigned short port;
+    struct addrinfo *first, **last;
+    int failed;                         /* no memory */
+} Search;
+
+/* An entry of the result with room for its address behind it. */
+typedef struct
+{
+    struct addrinfo info;
+    struct sockaddr_storage address;
+} Entry;
+
+void add_one(Search *s, int family, const char *a, int kind, int protocol)
+{
+    Entry *e;
+    struct sockaddr_in *v4;
+    struct sockaddr_in6 *v6;
+
+    e = calloc(1, sizeof *e);
+    if (!e)
+    {
+        s->failed = 1;
+        return;
+    }
+    if (family == AF_INET)
+    {
+        v4 = (struct sockaddr_in *)&e->address;
+        v4->sin_port = htons(s->port);
+        memcpy(&v4->sin_addr, a, 4);
+        e->info.ai_addrlen = sizeof *v4;
+    }
+    else
+    {
+        v6 = (struct sockaddr_in6 *)&e->address;
+        v6->sin6_port = htons(s->port);
+        memcpy(&v6->sin6_addr, a, 16);
+        e->info.ai_addrlen = sizeof *v6;
+    }
+    e->address.ss_family = (unsigned short)family;
+    e->info.ai_family = family;
+    e->info.ai_socktype = kind;
+    e->info.ai_protocol = protocol;
+    e->info.ai_addr = (struct sockaddr *)&e->address;
+    *s->last = &e->info;
+    s->last = &e->info.ai_next;
+}
+
+void add(Search *s, int family, const char *a)
+{
+    if (s->family != AF_UNSPEC && s->family != family)
+        return;
+    if (s->kind != SOCK_DGRAM)
+        add_one(s, family, a, SOCK_STREAM, IPPROTO_TCP);
+    if (s->kind != SOCK_STREAM)
+        add_one(s, family, a, SOCK_DGRAM, IPPROTO_UDP);
+}
+
+/* Add the address that the text stands for, if it does. */
+int add_text(Search *s, const char *text)
+{
+    char a[16];
+
+    if (inet_pton(AF_INET, text, a) == 1)
+        add(s, AF_INET, a);
+    else if (inet_pton(AF_INET6, text, a) == 1)
+        add(s, AF_INET6, a);
+    else
+        return 0;
+    return 1;
+}
+
+void search_hosts(Search *s, const char *name)
+{
+    FILE *f;
+    char line[1024];
+    char *next, *address, *word;
+
+    f = fopen("/etc/hosts", "r");
+    if (!f)
+        return;
+    while (fgets(line, sizeof line, f))
+    {
+        line[strcspn(line, "#\n")] = 0;
+        address = strtok_r(line, " \t", &next);
+        if (!address)
+            continue;
+        while ((word = strtok_r(NULL, " \t", &next)) != NULL)
+            if (strcasecmp(word, name) == 0)
+            {
+                add_text(s, address);
+                break;
+            }
+    }
+    fclose(f);
+}
+
+/* ---- name servers ---- */
+
+const int TYPE_A = 1, TYPE_AAAA = 28;
+
+/* Put a question into q; returns its length, 0 if the name cannot be one. */
+int question(char *q, unsigned short id, const char *name, int type)
+{
+    const char *dot;
+    size_t n;
+    int at = 12;
+
+    memset(q, 0, 12);
+    q[0] = (char)(id >> 8);
+    q[1] = (char)id;
+    q[2] = 1;                                   /* do ask others */
+    q[5] = 1;                                   /* one question */
+    while (*name)
+    {
+        dot = strchr(name, '.');
+        n = dot ? (size_t)(dot - name) : strlen(name);
+        if (n == 0 || n > 63 || at + (int)n + 6 > 268)
+            return 0;
+        q[at++] = (char)n;
+        memcpy(q + at, name, n);
+        at += (int)n;
+        name += n;
+        if (*name == '.')
+            name++;
+    }
+    q[at++] = 0;
+    q[at++] = 0;
+    q[at++] = (char)type;
+    q[at++] = 0;
+    q[at++] = 1;                                /* the internet */
+    return at;
+}
+
+/* The place after the name at `at` in a reply. */
+int skip_name(const char *r, int n, int at)
+{
+    while (at < n && r[at] != 0)
+    {
+        if (r[at] >= 0xC0)                      /* the rest is elsewhere */
+            return at + 2;
+        at += r[at] + 1;
+    }
+    return at + 1;
+}
+
+/* Take the addresses out of a reply of n bytes; returns 0 or an error. */
+int read_reply(Search *s, const char *r, int n, int type)
+{
+    int answers, at, size, kind;
+
+    if ((r[3] & 15) == 3)
+        return EAI_NONAME;
+    if ((r[3] & 15) != 0)
+        return EAI_AGAIN;
+    answers = r[6] << 8 | r[7];
+    at = skip_name(r, n, 12) + 4;
+    for (; answers > 0; answers--)
+    {
+        at = skip_name(r, n, at);
+        if (at + 10 > n)
+            break;
+        kind = r[at] << 8 | r[at + 1];
+        size = r[at + 8] << 8 | r[at + 9];
+        at += 10;
+        if (at + size > n)
+            break;
+        if (kind == type && size == (type == TYPE_A ? 4 : 16))
+            add(s, type == TYPE_A ? AF_INET : AF_INET6, r + at);
+        at += size;
+    }
+    return 0;
+}
+
+/* Ask one server one question over UDP, twice if need be. */
+int ask(Search *s, const char *server, const char *name, int type)
+{
+    struct sockaddr_storage to;
+    struct sockaddr_in *v4 = (struct sockaddr_in *)&to;
+    struct sockaddr_in6 *v6 = (struct sockaddr_in6 *)&to;
+    struct timespec now;
+    struct pollfd wait_for;
+    char q[300], r[1500];
+    int fd, tries, n, got, result = EAI_AGAIN;
+    unsigned size;
+    unsigned short id;
+
+    memset(&to, 0, sizeof to);
+    if (inet_pton(AF_INET, server, &v4->sin_addr) == 1)
+    {
+        v4->sin_family = (unsigned short)AF_INET;
+        v4->sin_port = htons(53);
+        size = sizeof *v4;
+    }
+    else if (inet_pton(AF_INET6, server, &v6->sin6_addr) == 1)
+    {
+        v6->sin6_family = (unsigned short)AF_INET6;
+        v6->sin6_port = htons(53);
+        size = sizeof *v6;
+    }
+    else
+    {
+        return EAI_AGAIN;
+    }
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    id = (unsigned short)(now.tv_nsec >> 4 ^ now.tv_sec ^ (long)getpid() << 3 ^ type);
+    n = question(q, id, name, type);
+    if (n == 0)
+        return EAI_NONAME;
+    fd = socket(to.ss_family, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return EAI_SYSTEM;
+    /* connected, it only gets what comes from there */
+    if (connect(fd, (struct sockaddr *)&to, size) == 0)
+        for (tries = 0; tries < 2 && result == EAI_AGAIN; tries++)
+        {
+            if (send(fd, q, (size_t)n, MSG_NOSIGNAL) != n)
+                break;
+            wait_for.fd = fd;
+            wait_for.events = POLLIN;
+            while (poll(&wait_for, 1, 3000) == 1)
+            {
+                got = (int)recv(fd, r, sizeof r, 0);
+                if (got < 0)
+                    break;
+                /* the answer to this question, not to an earlier one */
+                if (got < n || r[0] != q[0] || r[1] != q[1]
+                    || !(r[2] & 0x80) || memcmp(r + 12, q + 12,
+                                                (size_t)n - 12) != 0)
+                    continue;
+                result = read_reply(s, r, got, type);
+                break;
+            }
+        }
+    close(fd);
+    return result;
+}
+
+int ask_servers(Search *s, const char *name)
+{
+    char server[3][64], line[256];
+    char *next, *word;
+    int n = 0, i, v4 = 0, v6 = 0;
+    FILE *f;
+
+    f = fopen("/etc/resolv.conf", "r");
+    if (f)
+    {
+        while (n < 3 && fgets(line, sizeof line, f))
+        {
+            word = strtok_r(line, " \t\n", &next);
+            if (!word || strcmp(word, "nameserver") != 0)
+                continue;
+            word = strtok_r(NULL, " \t\n", &next);
+            if (word && strlen(word) < sizeof server[0])
+                strcpy(server[n++], word);
+        }
+        fclose(f);
+    }
+    if (n == 0)
+        strcpy(server[n++], "127.0.0.1");
+    for (i = 0; i < n; i++)
+    {
+        if (s->family != AF_INET6)
+            v4 = ask(s, server[i], name, TYPE_A);
+        if (s->family != AF_INET)
+            v6 = ask(s, server[i], name, TYPE_AAAA);
+        if (s->first)
+            return 0;
+        if ((v4 == 0 || v4 == EAI_NONAME) && (v6 == 0 || v6 == EAI_NONAME))
+            return EAI_NONAME;
+    }
+    return v4 ? v4 : v6;
+}
+
+/* ---- all together ---- */
+
+const struct
+{
+    const char *name;
+    unsigned short port;
+} services[] = {
+    { "ftp", 21 }, { "ssh", 22 }, { "telnet", 23 }, { "smtp", 25 },
+    { "domain", 53 }, { "http", 80 }, { "pop3", 110 }, { "ntp", 123 },
+    { "imap", 143 }, { "https", 443 }
+};
+
+int find_port(const char *service, int flags, unsigned short *port)
+{
+    char *end;
+    long n;
+
+    *port = 0;
+    if (!service)
+        return 0;
+    n = strtol(service, &end, 10);
+    if (isdigit(*service) && !*end)
+    {
+        *port = (unsigned short)n;
+        return n <= USHRT_MAX ? 0 : EAI_SERVICE;
+    }
+    if (flags & AI_NUMERICSERV)
+        return EAI_NONAME;
+    for (size_t i = 0; i < len(services); i++)
+        if (strcmp(service, services[i].name) == 0)
+        {
+            *port = services[i].port;
+            return 0;
+        }
+    return EAI_SERVICE;
+}
+
+/* Find the addresses of `name`, a computer or an address as a text, or this
+ * computer if that is NULL.  *hints, which may be NULL, says what is wanted.
+ * The list in *result has to be given to freeaddrinfo.  Returns 0, or an
+ * error for gai_strerror. */
+export extern int getaddrinfo(const char *name, const char *service,
+                             const struct addrinfo *hints, struct addrinfo **result)
+{
+    const char any[16] = { 0 };
+    Search s;
+    int flags = hints ? hints->ai_flags : 0, e;
+
+    memset(&s, 0, sizeof s);
+    s.last = &s.first;
+    if (hints)
+    {
+        s.family = hints->ai_family;
+        s.kind = hints->ai_socktype;
+    }
+    if (s.family != AF_UNSPEC && s.family != AF_INET && s.family != AF_INET6)
+        return EAI_FAMILY;
+    if (s.kind != 0 && s.kind != SOCK_STREAM && s.kind != SOCK_DGRAM)
+        return EAI_SOCKTYPE;
+    if (!name && !service)
+        return EAI_NONAME;
+    e = find_port(service, flags, &s.port);
+    if (e)
+        return e;
+    if (!name)
+    {
+        if (flags & AI_PASSIVE)
+        {
+            add(&s, AF_INET, any);
+            add(&s, AF_INET6, any);
+        }
+        else
+        {
+            add_text(&s, "::1");
+            add_text(&s, "127.0.0.1");
+        }
+    }
+    else if (!add_text(&s, name))
+    {
+        if (flags & AI_NUMERICHOST)
+            return EAI_NONAME;
+        search_hosts(&s, name);
+        if (!s.first && !s.failed)
+            e = ask_servers(&s, name);
+    }
+    if (s.failed)
+        e = EAI_MEMORY;
+    else if (s.first && (flags & AI_CANONNAME) && name)
+        s.first->ai_canonname = strdup(name);
+    else if (!s.first && e == 0)
+        e = EAI_NONAME;
+    if (e)
+    {
+        freeaddrinfo(s.first);
+        return e;
+    }
+    *result = s.first;
+    return 0;
+}
+
+export extern void freeaddrinfo(struct addrinfo *list)
+{
+    struct addrinfo *next;
+
+    for (; list; list = next)
+    {
+        next = list->ai_next;
+        free(list->ai_canonname);
+        free((Entry *)list);
+    }
+}

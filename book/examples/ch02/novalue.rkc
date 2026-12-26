@@ -1,0 +1,9 @@
+import std;
+
+int main(void)
+{
+    int total;
+
+    printf("%d\n", total);
+    return 0;
+}

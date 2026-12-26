@@ -1,0 +1,118 @@
+/* Files and directories. */
+import std;
+
+export typedef struct { char **path; int count; int room; } Paths;
+
+/* The two parts, with a slash between them if there is a first one. */
+export char *join(const char *directory, const char *middle, const char *name)
+{
+    size_t size = strlen(directory) + strlen(middle) + strlen(name) + 1;
+    char *path = resize(NULL, size);
+
+    snprintf(path, size, "%s%s%s", directory, middle, name);
+    return path;
+}
+
+export void add_path(Paths *p, char *path)
+{
+    if (p->count == p->room)
+    {
+        p->room = p->room * 2 + 16;
+        p->path = resize(p->path, p->room * sizeof p->path[0]);
+    }
+    p->path[p->count++] = path;
+}
+
+int compare(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+export bool is_directory(const char *path)
+{
+    struct stat status;
+
+    return stat(path, &status) == 0 && S_ISDIR(status.st_mode);
+}
+
+/* Add the .rkc files in a directory and those in it, except hidden ones and
+ * those named build.  False if some directory cannot be read. */
+export bool find_files(Paths *files, const char *directory)
+{
+    DIR *d = opendir(directory);
+    const struct dirent *e;
+    Paths found = { NULL };
+    const char *slash = slice_ends(string_slice(directory), "/") ? "" : "/";
+    bool good;
+
+    if (!d)
+        return false;
+    errno = 0;
+    while ((e = readdir(d)) != NULL)
+    {
+        const char[] name = string_slice(e->d_name);
+        char *path;
+
+        if (slice_starts(name, "."))
+            continue;
+        path = join(directory, slash, name.ptr);
+        if (e->d_type == DT_DIR
+            || (e->d_type == DT_UNKNOWN && is_directory(path)))
+        {
+            if (!slice_equal(name, "build"))
+                add_path(&found, join(path, "/", ""));
+        }
+        else if (slice_ends(name, ".rkc"))
+        {
+            add_path(&found, join(path, "", ""));
+        }
+        free(path);
+        errno = 0;
+    }
+    good = errno == 0;
+    closedir(d);
+    if (found.count)
+        qsort(found.path, found.count, sizeof found.path[0], compare);
+    for (int i = 0; i < found.count; i++)
+    {
+        char *path = found.path[i];
+
+        if (path[strlen(path) - 1] == '/')
+        {
+            good &= find_files(files, path);
+            free(path);
+        }
+        else
+        {
+            add_path(files, path);
+        }
+    }
+    free(found.path);
+    return good;
+}
+
+/* Keep text in a new file beside path. */
+export bool back_up(const char *path, const char[] text)
+{
+    for (int n = 0;; n++)
+    {
+        char number[16] = "";
+        char *name;
+        FILE *f;
+        bool good;
+
+        if (n)
+            sprintf(number, ".%d", n);
+        name = join(path, ".format.bak", number);
+        f = fopen(name, "rb");
+        if (f)
+        {
+            fclose(f);
+            free(name);
+            continue;
+        }
+        good = write_file(name, text);
+        free(name);
+        return good;
+    }
+}

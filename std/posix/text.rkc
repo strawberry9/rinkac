@@ -1,0 +1,185 @@
+/* std::posix::text - strings on the heap, strings with a limit, and more ways
+ * to compare them and take them apart */
+import std;
+import std::stdc::text::next_part;
+import std::stdc::memory::blocks::Bytes;
+import std::stdc::memory::blocks::stops;
+import std::stdc::memory::blocks::at_edge;
+
+/* The length of s, but at most n: s need not end before that. */
+export extern size_t strnlen(const char *s, size_t n)
+{
+    const char *end = memchr(s, 0, n);
+
+    return end ? (size_t)(end - s) : n;
+}
+
+/* The first c in s, or where s ends. */
+extern const char *__first_or_end(const char *s, int c);    /* asm/find.s */
+
+export extern char *strchrnul(const char *s, int c)
+{
+    return (char *)__first_or_end(s, (char)c);
+}
+
+/* Copy s to d; returns where d ends, to go on from there. */
+export extern char *stpcpy(char *d, const char *s)
+{
+    size_t n = strlen(s);
+
+    memcpy(d, s, n + 1);
+    return d + n;
+}
+
+/* A copy of s, to be freed; NULL without memory for it. */
+export extern nodiscard char *strdup(const char *s)
+{
+    return strndup(s, strlen(s));
+}
+
+/* The same for the first n characters at most. */
+export extern nodiscard char *strndup(const char *s, size_t n)
+{
+    char *copy;
+
+    n = strnlen(s, n);
+    copy = malloc(n + 1);
+    if (!copy)
+        return NULL;
+    memcpy(copy, s, n);
+    copy[n] = 0;
+    return copy;
+}
+
+/* Copy s to d, which has n bytes: as much of it as fits, and always with the
+ * 0 that ends it.  The result is the length of s, so that it was cut off if
+ * that is n or more. */
+export extern size_t strlcpy(char *d, const char *s, size_t n)
+{
+    size_t len, fits;
+
+    len = strlen(s);
+    if (n > 0)
+    {
+        fits = len < n ? len : n - 1;
+        memcpy(d, s, fits);
+        d[fits] = 0;
+    }
+    return len;
+}
+
+/* Add s to the text in d, which has n bytes, in the same way.  The result is
+ * the length that all of it would have. */
+export extern size_t strlcat(char *d, const char *s, size_t n)
+{
+    size_t have;
+
+    have = strnlen(d, n);
+    if (have == n)
+        return n + strlen(s);
+    return have + strlcpy(d + have, s, n - have);
+}
+
+/* strtok with the place to go on from in *next, for several at a time. */
+export extern char *strtok_r(char *s, const char *set, char **next)
+{
+    return next_part(s, set, next);
+}
+
+/* Like strcmp and strncmp, but A is a. */
+export extern int strcasecmp(const char *a, const char *b)
+{
+    return strncasecmp(a, b, SIZE_MAX);
+}
+
+/* The 16 bytes with a to z for A to Z. */
+Bytes lowered(Bytes x)
+{
+    vector signed char s[16] = (vector signed char[16])x;
+
+    return x | ((Bytes)((s > 'A' - 1) & (s < 'Z' + 1)) & 0x20);
+}
+
+/* 16 characters at a time, as strncmp does it. */
+export extern int strncasecmp(const char *a, const char *b, size_t n)
+{
+    int found;
+
+    for (;;)
+    {
+        if (n < 16 || at_edge(a) || at_edge(b))
+        {
+            if (n == 0)
+                return 0;
+            if (tolower(*a) != tolower(*b) || !*a)
+                return tolower(*a) - tolower(*b);
+            a++;
+            b++;
+            n--;
+            continue;
+        }
+        found = stops(lowered(*(const Bytes *)a), lowered(*(const Bytes *)b));
+        if (found)
+            break;
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    a += lowest_bit((unsigned long)found);
+    b += lowest_bit((unsigned long)found);
+    return tolower(*a) - tolower(*b);
+}
+
+/* The next field of the text in *s, which ends before one of the characters
+ * in `set`; a 0 takes the place of that one, and *s goes on after it.  Unlike
+ * strtok, it finds the empty field in "a,,b".  NULL if *s is, as it becomes
+ * after the last field. */
+export extern char *strsep(char **s, const char *set)
+{
+    char *field = *s, *end;
+
+    if (!field)
+        return NULL;
+    end = field + strcspn(field, set);
+    *s = *end ? end + 1 : NULL;
+    *end = 0;
+    return field;
+}
+
+const char *signal_text(int sig)
+{
+    switch (sig)
+    {
+    case SIGHUP: return "Hangup";
+    case SIGINT: return "Interrupt";
+    case SIGQUIT: return "Quit";
+    case SIGILL: return "Illegal instruction";
+    case SIGTRAP: return "Trace/breakpoint trap";
+    case SIGABRT: return "Aborted";
+    case SIGBUS: return "Bus error";
+    case SIGFPE: return "Floating point exception";
+    case SIGKILL: return "Killed";
+    case SIGUSR1: return "User defined signal 1";
+    case SIGSEGV: return "Segmentation fault";
+    case SIGUSR2: return "User defined signal 2";
+    case SIGPIPE: return "Broken pipe";
+    case SIGALRM: return "Alarm clock";
+    case SIGTERM: return "Terminated";
+    case SIGCHLD: return "Child exited";
+    case SIGCONT: return "Continued";
+    case SIGSTOP: return "Stopped (signal)";
+    case SIGTSTP: return "Stopped";
+    case SIGTTIN: return "Stopped (tty input)";
+    case SIGTTOU: return "Stopped (tty output)";
+    case SIGURG: return "Urgent I/O condition";
+    case SIGWINCH: return "Window changed";
+    case SIGSYS: return "Bad system call";
+    default: return "Unknown signal";
+    }
+}
+
+/* What a signal means, for a message.  It must not be changed. */
+export extern char *strsignal(int sig)
+{
+    return (char *)signal_text(sig);
+}

@@ -1,0 +1,10 @@
+import std;
+
+int main(void)
+{
+    char *drink = "tea";
+
+    drink[0] = 's';
+    printf("%s\n", drink);
+    return 0;
+}

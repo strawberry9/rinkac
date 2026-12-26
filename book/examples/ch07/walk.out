@@ -1,0 +1,2 @@
+the tallest is 180 cm, at index 3
+p[0] is 162, p[2] is 180, *(p + 3) is 149

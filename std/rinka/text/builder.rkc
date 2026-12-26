@@ -1,0 +1,126 @@
+/* std::rinka::text::builder - text that grows
+ *
+ * A Text of zeros is an empty one, and what is added goes to its end:
+ *
+ *     Text t = { NULL };
+ *     text_printf(&t, "%v files, ", n);
+ *     text_puts(&t, "done");
+ *     puts(t.bytes);
+ *     text_free(&t);
+ *
+ * Its bytes end with a zero that `size` does not count, so they are also a
+ * string, and they are NULL as long as nothing was added.  Adding may move
+ * them.  Like the functions of std::rinka::memory::lists, these do not return
+ * without memory. */
+import std;
+
+export typedef struct
+{
+    char *bytes;
+    size_t size;
+    size_t room;
+} Text;
+
+/* Make room for n more bytes and the zero. */
+void reserve(Text *t, size_t n)
+{
+    if (n >= SIZE_MAX / 4 - t->size)
+        no_memory();
+    if (t->size + n + 1 > t->room)
+    {
+        t->room = 2 * (t->size + n) + 64;
+        t->bytes = resize(t->bytes, t->room);
+    }
+}
+
+/* Add the bytes of a slice, which may be a string literal. */
+export void text_write(Text *t, const char[] s)
+{
+    reserve(t, s.len);
+    memcpy(t->bytes + t->size, s.ptr, s.len);
+    t->size += s.len;
+    t->bytes[t->size] = 0;
+}
+
+/* Add a string. */
+export void text_puts(Text *t, const char *s)
+{
+    text_write(t, s[0..strlen(s)]);
+}
+
+/* Add one byte. */
+export void text_putc(Text *t, char c)
+{
+    if (t->size + 1 >= t->room)
+        reserve(t, 1);
+    t->bytes[t->size++] = c;
+    t->bytes[t->size] = 0;
+}
+
+export void text_vprintf(Text *t, const char *format, va_list ap)
+{
+    va_list again;
+    int n;
+
+    reserve(t, 80);
+    va_copy(again, ap);
+    n = vsnprintf(t->bytes + t->size, t->room - t->size, format, again);
+    va_end(again);
+    if (n < 0)
+    {
+        t->bytes[t->size] = 0;
+        return;
+    }
+    if ((size_t)n >= t->room - t->size)
+    {
+        reserve(t, (size_t)n);
+        vsnprintf(t->bytes + t->size, t->room - t->size, format, ap);
+    }
+    t->size += (size_t)n;
+}
+
+/* Add what printf would print. */
+export void text_printf(Text *t, Format format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    text_vprintf(t, format, ap);
+    va_end(ap);
+}
+
+/* The bytes as a slice, which is good until more is added.  It has an address
+ * also if it is empty. */
+export const char[] text_slice(const Text *t)
+{
+    if (!t->bytes)
+        return "";
+    return t->bytes[0..t->size];
+}
+
+/* Keep only the first `size` bytes, if it has more: `text_cut(&t, t.size - 1)`
+ * takes the last one away. */
+export void text_cut(Text *t, size_t size)
+{
+    if (size < t->size)
+    {
+        t->size = size;
+        t->bytes[size] = 0;
+    }
+}
+
+/* Make it empty, and keep its memory for what comes next. */
+export void text_clear(Text *t)
+{
+    t->size = 0;
+    if (t->bytes)
+        t->bytes[0] = 0;
+}
+
+/* Give its memory back; it is empty then and can be used again. */
+export void text_free(Text *t)
+{
+    free(t->bytes);
+    t->bytes = NULL;
+    t->size = t->room = 0;
+}

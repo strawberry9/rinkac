@@ -1,0 +1,1656 @@
+/* The preprocessor: which lines count, and what macros stand for.
+ *
+ * What a file has goes to its Unit, once, however many files include it.  A
+ * macro whose value is a constant stays a name: it becomes a constant in
+ * RinkaC.  All others are expanded, and also a text where only a literal can
+ * stand.  All files are read twice: the second time it is known which names
+ * have more than one meaning, and what the program declares. */
+import std;
+import names;
+import source;
+
+export typedef struct
+{
+    const char *name;
+    bool function;
+    bool variadic;
+    const char **parameters;
+    int parameter_count;
+    Token *body;
+    int size;
+    const File *file;
+    int line;
+    /* of a constant: */
+    int state;                        /* 1: being found out, 2: known */
+    const char *type;            /* or NULL */
+    Token *value;
+    int value_size;
+    bool is_used;
+} Macro;
+
+export typedef struct Unit Unit;
+export struct Unit
+{
+    File *file;
+    Token *tokens;             /* the last is END */
+    int count;
+    Unit *next;
+};
+
+typedef struct Hidden Hidden;
+struct Hidden
+{
+    const Macro *macro;
+    const Hidden *next;
+};
+
+typedef struct Node Node;
+struct Node
+{
+    Token token;
+    Node *next;
+};
+
+typedef struct Frame Frame;
+struct Frame
+{
+    File *file;
+    int at;
+    size_t cut;                        /* of the space of the next token */
+    Unit *unit;                       /* NULL: what it has is known */
+    Frame *below;
+    int conditions;                   /* that were open when it began */
+    const char *carried;                /* comments, while it includes */
+    bool has_tokens;                  /* that count */
+};
+
+typedef struct
+{
+    bool active, taken, outer;
+} Condition;
+
+typedef struct
+{
+    int format;                       /* which argument is one, or -1 */
+    int argument;
+} Call;
+
+export Unit *units;                   /* in the order they were included */
+export Map enumerators, typedefs;     /* names of the program */
+export Map formats;                   /* its functions with a format */
+export const char **directories;        /* -I */
+export size_t directory_count;
+export const char **definitions;        /* -D */
+export size_t definition_count;
+export bool second;                   /* the second time */
+
+Unit *last_unit;
+Map table;                            /* name: Macro *, of this C file */
+Map before;                           /* those that were taken back */
+Map places;                           /* file, line and name: Macro * */
+Map unstable;                         /* names with several meanings */
+Map asked, given;                     /* names that #if asks for, and all
+                                       * that were ever defined */
+Map included;                         /* paths, by this C file */
+Map reported;
+Frame *frames;
+Node *pending;
+bool closed;                          /* only what is pending counts */
+const char *carried;                    /* comments of lines that are gone */
+Condition conditions[200];
+int depth;                            /* of the conditions */
+int braces;
+Token previous;                       /* what get returned last */
+Call calls[200];
+int call_depth;
+
+export void report(const char *path, int line, const char[] key, const char *what)
+{
+    if (map_find(&reported, key))
+        return;
+    map_add(&reported, key, 0);
+    fprintf(stderr, "%s:%d: %s\n", path, line, what);
+}
+
+Macro *lookup(const char *name)
+{
+    Macro **m = map_find(&table, string_slice(name));
+
+    return m ? *m : NULL;
+}
+
+bool is_hidden(const Token *t, const Macro *m)
+{
+    for (const Hidden *h = t->hidden; h; h = h->next)
+        if (h->macro == m)
+            return true;
+    return false;
+}
+
+const Hidden *hide(const void *hidden, const Macro *m)
+{
+    Hidden *h = arena_alloc(&memory, sizeof *h);
+
+    h->macro = m;
+    h->next = hidden;
+    return h;
+}
+
+void push(const Token *t)
+{
+    Node *n = arena_alloc(&memory, sizeof *n);
+
+    n->token = *t;
+    n->next = pending;
+    pending = n;
+}
+
+void push_all(const Token *t, int n)
+{
+    while (n > 0)
+        push(&t[--n]);
+}
+
+typedef struct
+{
+    Token *all;
+    int count;
+} List;
+
+void add(List *l, const Token *t)
+{
+    l->all = grow(l->all, (size_t)l->count, sizeof(Token));
+    l->all[l->count++] = *t;
+}
+
+/* ---- comments between lines ---- */
+
+/* Where the line ends that the space begins on; a comment can go on. */
+export size_t end_of_line(const char *space)
+{
+    size_t i = 0;
+
+    while (space[i] && space[i] != '\n')
+    {
+        if (space[i] == '/' && space[i + 1] == '*')
+        {
+            for (i += 2; space[i] != '*' || space[i + 1] != '/';)
+                i++;
+            i += 2;
+        }
+        else if (space[i] == '/')
+            while (space[i] && space[i] != '\n')
+                i++;
+        else
+            i++;
+    }
+    return i;
+}
+
+/* The space without the comment directly above what follows. */
+export const char *without_comment(const char *space)
+{
+    size_t i = 0, start = 0;
+    bool found = false;
+
+    while (space[i])
+    {
+        size_t breaks = 0, end;
+
+        while (isspace(space[i]))
+            breaks += space[i++] == '\n';
+        if (!space[i])
+        {
+            found &= breaks < 2;
+            break;
+        }
+        if (!found || breaks > 1)
+            start = i;
+        found = true;
+        end = i + end_of_line(space + i);
+        i = end;
+    }
+    return found ? copy(space[0..start]) : space;
+}
+
+bool has_comment(const char *space)
+{
+    return strchr(space, '/') != NULL;
+}
+
+/* ---- the value of #if ---- */
+
+typedef struct
+{
+    const Token *t;
+    int count, at;
+    const Frame *frame;
+    int line;
+    int unused;                       /* the value of what is read does not
+                                         count */
+} Sum;
+
+bool accept(Sum *s, const char *sign)
+{
+    if (s->at < s->count && is(&s->t[s->at], sign))
+    {
+        s->at++;
+        return true;
+    }
+    return false;
+}
+
+export long character(const char *text)
+{
+    const char *p = strchr(text, '\'') + 1;
+
+    if (*p != '\\')
+        return *p;
+    p++;
+    switch (*p)
+    {
+    case 'n': return '\n';
+    case 't': return '\t';
+    case 'r': return '\r';
+    case 'a': return '\a';
+    case 'b': return '\b';
+    case 'f': return '\f';
+    case 'v': return '\v';
+    case 'x': return strtol(p + 1, NULL, 16);
+    default: return *p >= '0' && *p <= '7' ? strtol(p, NULL, 8) : *p;
+    }
+}
+
+__int128 known_number(const char *name)
+{
+    const struct { const char *name; __int128 value; } NUMBERS[] = {
+        { "CHAR_BIT", 8 }, { "UCHAR_MAX", 255 }, { "SCHAR_MAX", 127 },
+        { "SHRT_MAX", 32767 }, { "USHRT_MAX", 65535 },
+        { "INT_MAX", 0x7fffffff }, { "UINT_MAX", 0xffffffff },
+        { "LONG_MAX", 0x7fffffffffffffff }, { "ULONG_MAX", 0xffffffffffffffff },
+        { "LLONG_MAX", 0x7fffffffffffffff },
+        { "ULLONG_MAX", 0xffffffffffffffff }, { "SIZE_MAX", 0xffffffffffffffff },
+        { "INTPTR_MAX", 0x7fffffffffffffff },
+        { "UINTPTR_MAX", 0xffffffffffffffff }, { "INT32_MAX", 0x7fffffff },
+        { "UINT32_MAX", 0xffffffff }, { "INT64_MAX", 0x7fffffffffffffff },
+        { "UINT64_MAX", 0xffffffffffffffff }, { "EOF", -1 },
+        { "BUFSIZ", BUFSIZ }, { "RAND_MAX", RAND_MAX }, { "true", 1 }
+    };
+
+    for (int i = 0; i < len(NUMBERS); i++)
+        if (strcmp(NUMBERS[i].name, name) == 0)
+            return NUMBERS[i].value;
+    return 0;
+}
+
+/* #if computes with 64 bits, with a sign or without. */
+typedef struct
+{
+    __int128 v;
+    bool has_no_sign;
+} Value;
+
+Value value(__int128 v, bool has_no_sign)
+{
+    return (Value){ has_no_sign ? (__int128)(unsigned long)v : (__int128)(long)v, has_no_sign };
+}
+
+Value operand(Sum *s)
+{
+    const Token *t;
+    Value v;
+
+    if (s->at >= s->count)
+        give_up(s->frame->file, s->line, "the condition has no end");
+    if (accept(s, "("))
+    {
+        v = choice(s);
+        if (!accept(s, ")"))
+            give_up(s->frame->file, s->line, "a ')' is missing");
+        return v;
+    }
+    if (accept(s, "!"))
+        return value(operand(s).v == 0, false);
+    if (accept(s, "-"))
+    {
+        v = operand(s);
+        return value(-v.v, v.has_no_sign);
+    }
+    if (accept(s, "+"))
+        return operand(s);
+    if (accept(s, "~"))
+    {
+        v = operand(s);
+        return value(~v.v, v.has_no_sign);
+    }
+    t = &s->t[s->at++];
+    if (t->kind == NUMBER)
+    {
+        unsigned long n = strtoull(t->text, NULL, 0);
+
+        return value(n, strpbrk(t->text, "uU") || n > 0x7fffffffffffffff);
+    }
+    if (t->kind == CHARACTER)
+        return value(character(t->text), false);
+    if (t->kind == NAME)
+    {
+        __int128 known = known_number(t->text);
+
+        /* a macro with parameters that nobody knows is 0 as well */
+        if (accept(s, "("))
+            for (int level = 1; level && s->at < s->count; s->at++)
+                level += is(&s->t[s->at], "(") - is(&s->t[s->at], ")");
+        return value(known, *t->text == 'U' || known > 0x7fffffffffffffff);
+    }
+    give_up(s->frame->file, s->line, "this condition cannot be understood");
+}
+
+int level_of(const Token *t)
+{
+    const char *const LEVELS[][5] = {
+        { "||" }, { "&&" }, { "|" }, { "^" }, { "&" }, { "==", "!=" },
+        { "<", ">", "<=", ">=" }, { "<<", ">>" }, { "+", "-" },
+        { "*", "/", "%" }
+    };
+
+    for (int i = 0; t->kind == SIGN && i < len(LEVELS); i++)
+        for (int k = 0; LEVELS[i][k]; k++)
+            if (strcmp(LEVELS[i][k], t->text) == 0)
+                return i + 1;
+    return 0;
+}
+
+Value calculate(Sum *s, int level)
+{
+    Value a = operand(s);
+
+    while (s->at < s->count && level_of(&s->t[s->at]) >= level)
+    {
+        const char *op = s->t[s->at].text;
+        int own = level_of(&s->t[s->at++]);
+        bool is_unused = (own == 1 && a.v) || (own == 2 && !a.v), none;
+        Value right;
+        __int128 x, y;
+
+        s->unused += is_unused;
+        right = calculate(s, own + 1);
+        s->unused -= is_unused;
+        none = own > 2 && own != 8 && (a.has_no_sign || right.has_no_sign);
+        x = value(a.v, none || a.has_no_sign).v;
+        y = value(right.v, none || right.has_no_sign).v;
+        if ((*op == '/' || *op == '%') && y == 0)
+        {
+            if (!s->unused)
+                give_up(s->frame->file, s->line, "a division by zero");
+            y = 1;
+        }
+        switch (own)
+        {
+        case 1: x = x || y; break;
+        case 2: x = x && y; break;
+        case 3: x |= y; break;
+        case 4: x ^= y; break;
+        case 5: x &= y; break;
+        case 6: x = *op == '=' ? x == y : x != y; break;
+        case 7:
+            x = op[1] ? (*op == '<' ? x <= y : x >= y)
+                : *op == '<' ? x < y : x > y;
+            break;
+        case 8: x = *op == '<' ? x << ((int)y & 63) : x >> ((int)y & 63); break;
+        case 9: x = *op == '+' ? x + y : x - y; break;
+        default: x = *op == '*' ? x * y : *op == '/' ? x / y : x % y;
+        }
+        if (own == 8)
+            none = a.has_no_sign;
+        a = value(x, none && own != 6 && own != 7);
+    }
+    return a;
+}
+
+Value choice(Sum *s)
+{
+    Value v = calculate(s, 1), a, b;
+
+    if (!accept(s, "?"))
+        return v;
+    s->unused += !v.v;
+    a = choice(s);
+    s->unused -= !v.v;
+    if (!accept(s, ":"))
+        give_up(s->frame->file, s->line, "a ':' is missing");
+    s->unused += v.v != 0;
+    b = choice(s);
+    s->unused -= v.v != 0;
+    return value(v.v ? a.v : b.v, a.has_no_sign || b.has_no_sign);
+}
+
+/* The tokens of the list after macros have been expanded. */
+List expand(const Token *t, int n)
+{
+    List result = { NULL };
+    Node *others = pending;
+    bool was_closed = closed;
+    Token last = previous;
+    int calls_before = call_depth;
+
+    pending = NULL;
+    closed = true;
+    push_all(t, n);
+    for (;;)
+    {
+        Token next = get();
+
+        if (next.kind == END)
+            break;
+        add(&result, &next);
+    }
+    pending = others;
+    closed = was_closed;
+    previous = last;
+    call_depth = calls_before;
+    return result;
+}
+
+/* `defined name`, in any form */
+bool is_defined(const char *name)
+{
+    if (lookup(name) || is_std_macro(name))
+        return true;
+    /* those of a compiler or a system are meant to be missing */
+    if (*name != '_')
+        map_add(&asked, string_slice(name), 0);
+    return false;
+}
+
+bool in_condition;                    /* constants are expanded as well */
+
+bool is_true(const Frame *f, const Token *t, int n, int line)
+{
+    List l = { NULL }, all;
+    Sum s;
+
+    for (int i = 0; i < n; i++)
+    {
+        Token number = t[i];
+
+        if (is(&t[i], "defined") && i + 1 < n)
+        {
+            bool in_braces = is(&t[i + 1], "(");
+            const Token *name = &t[i + 1 + in_braces];
+
+            number.kind = NUMBER;
+            number.text = is_defined(name->text) ? "1" : "0";
+            i += in_braces ? 3 : 1;
+        }
+        add(&l, &number);
+    }
+    in_condition = true;
+    all = expand(l.all, l.count);
+    in_condition = false;
+    s = (Sum){ all.all, all.count, 0, f, line };
+    return choice(&s).v != 0;
+}
+
+/* ---- directives ---- */
+
+bool same_body(const Macro *a, const Macro *b)
+{
+    if (a->size != b->size || a->function != b->function)
+        return false;
+    for (int i = 0; i < a->size; i++)
+        if (strcmp(a->body[i].text, b->body[i].text) != 0)
+            return false;
+    return true;
+}
+
+void mark_unstable(const char *name)
+{
+    map_add(&unstable, string_slice(name), 0);
+}
+
+void set_macro(Macro *m)
+{
+    const char[] name = string_slice(m->name);
+    Macro **old = map_find(&table, name);
+
+    map_add(&given, name, 0);
+    if (!old)
+        old = map_find(&before, name);
+    if (old && *old != m && !same_body(*old, m))
+        mark_unstable(m->name);
+    old = map_add(&table, name, sizeof m);
+    *old = m;
+}
+
+/* What stands behind #define: t is the name. */
+Macro *read_macro(const File *f, const Token *t, int n)
+{
+    Macro *m = need(sizeof *m);
+    int i = 1;
+
+    m->name = t->text;
+    m->file = f;
+    m->line = t->line;
+    if (n > 1 && is(&t[1], "(") && !*t[1].space)
+    {
+        m->function = true;
+        for (i = 2; i < n && !is(&t[i], ")"); i++)
+        {
+            const char *name = t[i].text;
+
+            if (is(&t[i], ","))
+                continue;
+            if (is(&t[i], "..."))
+            {
+                m->variadic = true;
+                name = "__VA_ARGS__";
+            }
+            else if (i + 1 < n && is(&t[i + 1], "..."))
+            {
+                m->variadic = true;       /* args... of gcc */
+                i++;
+            }
+            m->parameters = grow(m->parameters, (size_t)m->parameter_count,
+                                 sizeof m->parameters[0]);
+            m->parameters[m->parameter_count++] = name;
+        }
+        i++;
+    }
+    m->size = n > i ? n - i : 0;
+    m->body = need((size_t)m->size * sizeof(Token));
+    for (int k = 0; k < m->size; k++)
+    {
+        m->body[k] = t[i + k];
+        m->body[k].space = k && *t[i + k].space ? " " : "";
+        m->body[k].from_macro = true;
+        m->body[k].first = false;
+    }
+    return m;
+}
+
+/* #define: t is the name.  Returns the macro, which is the same each time
+ * that this line is read. */
+Macro *define(const Frame *f, const Token *t, int n)
+{
+    Macro *m, **known;
+    char line[32];
+    const char *place;
+
+    if (n == 0 || t->kind != NAME)
+        give_up(f->file, t->line, "a macro without a name");
+    sprintf(line, ":%d:", t->line);
+    place = joined(joined(f->file->path, line), t->text);
+    known = map_find(&places, string_slice(place));
+    if (known)
+    {
+        set_macro(*known);
+        return NULL;
+    }
+    m = read_macro(f->file, t, n);
+    set_macro(m);
+    known = map_add(&places, string_slice(place), sizeof m);
+    *known = m;
+    return m;
+}
+
+Unit *unit_of(File *f)
+{
+    Unit *u;
+
+    for (u = units; u; u = u->next)
+        if (u->file == f)
+            return u;
+    u = need(sizeof *u);
+    u->file = f;
+    if (last_unit)
+        last_unit->next = u;
+    else
+        units = u;
+    last_unit = u;
+    return NULL;
+}
+
+void put(Unit *u, const Token *t)
+{
+    u->tokens = grow(u->tokens, (size_t)u->count, sizeof(Token));
+    u->tokens[u->count++] = *t;
+    /* what only a later C file has goes in front of the end */
+    if (u->count > 1 && u->tokens[u->count - 2].kind == END)
+    {
+        u->tokens[u->count - 1] = u->tokens[u->count - 2];
+        u->tokens[u->count - 2] = *t;
+    }
+}
+
+File *open_include(const File *from, const char *name)
+{
+    const char *slash = strrchr(from->path, '/');
+    File *f = open_file(slash ? joined(copy(from->path[0..slash - from->path
+                                                       + 1]), name) : name);
+
+    for (size_t i = 0; !f && i < directory_count; i++)
+        f = open_file(joined(joined(directories[i], "/"), name));
+    return f;
+}
+
+void include(Frame *f, const Token *t, int n, int line)
+{
+    List l = { NULL };
+    Text name = { NULL };
+    File *file = NULL;
+    Frame *new;
+    Unit *unit;
+    bool again;
+
+    if (n > 0 && t->kind == NAME)
+    {
+        in_condition = true;
+        l = expand(t, n);
+        in_condition = false;
+        t = l.all;
+        n = l.count;
+    }
+    if (n > 0 && t->kind == STRING)
+    {
+        file = open_include(f->file, copy(t->text[1..strlen(t->text) - 1]));
+        text_write(&name, t->text[1..strlen(t->text) - 1]);
+    }
+    else
+    {
+        for (int i = 1; i < n && !is(&t[i], ">"); i++)
+            text_puts(&name, t[i].text);
+        /* `-I` can give what stands between < and > as well */
+        if (name.size && !is_std_header(name.bytes))
+            for (size_t i = 0; !file && i < directory_count; i++)
+                file = open_file(joined(joined(directories[i], "/"),
+                                        name.bytes));
+    }
+    if (!name.size)
+        give_up(f->file, line, "an #include without a file");
+    if (!file)
+    {
+        if (!is_std_header(name.bytes))
+        {
+            const char *what = t->kind == STRING
+                ? joined(name.bytes, " was not found: is a -I missing?")
+                : strstr(name.bytes, "mmintrin.h")
+                ? joined(joined("the types of <", name.bytes), "> are vectors "
+                         "here, and its functions are operators, what "
+                         "std::rinka::vectors has, or asm")
+                : joined(joined("std has nothing for <", name.bytes),
+                         ">: rinkabind can make a module of it");
+
+            report(f->file->path, line, string_slice(what), what);
+        }
+        text_free(&name);
+        return;
+    }
+    text_free(&name);
+    {
+        File **place = map_add(&f->file->includes, string_slice(file->path),
+                               sizeof file);
+
+        *place = file;
+    }
+    again = map_find(&included, string_slice(file->path)) != NULL;
+    map_add(&included, string_slice(file->path), 0);
+    if (again || braces > 0 || !file->is_header)
+        unit = f->unit;               /* it is a part of this file */
+    else
+    {
+        unit = unit_of(file);
+        unit = unit ? NULL : last_unit;
+    }
+    new = need(sizeof *new);
+    new->file = file;
+    new->unit = unit;
+    new->below = f;
+    new->conditions = depth;
+    f->carried = carried;
+    carried = "";
+    frames = new;
+}
+
+/* The line that begins with the '#' at f->at.  Returns true if there is a
+ * token for it in *result: a macro. */
+bool directive(Frame *f, Token *result)
+{
+    const Token *t = &f->file->tokens[f->at];
+    const char *space = t->space + f->cut;
+    int line = t->line, n = 0, first;
+    bool active = !depth || conditions[depth - 1].active;
+    const char *word;
+    size_t rest;
+    bool found = false;
+
+    for (n = 1; t[n].kind != END && !t[n].first;)
+        n++;
+    f->at += n;
+    /* what stands behind it on its line goes with it */
+    rest = end_of_line(t[n].space);
+    f->cut = rest;
+    if (n == 1)
+        return false;
+    word = t[1].text;
+    first = 2;
+    if (*word == 'i' && word[1] == 'f')
+    {
+        Condition c = { .outer = active };
+
+        if (active)
+        {
+            if (strcmp(word, "if") == 0)
+                c.active = is_true(f, t + 2, n - 2, line);
+            else if (n > 2)
+                c.active = is_defined(t[2].text)
+                    == (strcmp(word, "ifdef") == 0);
+        }
+        c.taken = c.active;
+        if (depth == len(conditions))
+            give_up(f->file, line, "conditions nested too deeply");
+        conditions[depth++] = c;
+    }
+    else if (strcmp(word, "elif") == 0 || strcmp(word, "else") == 0
+             || strcmp(word, "endif") == 0)
+    {
+        Condition *c;
+
+        if (depth <= f->conditions)
+            give_up(f->file, line, "there is no #if for this line");
+        c = &conditions[depth - 1];
+        if (word[2] == 'd')
+            depth--;
+        else
+        {
+            c->active = c->outer && !c->taken
+                && (word[2] == 's' || is_true(f, t + 2, n - 2, line));
+            c->taken |= c->active;
+        }
+        if (active && has_comment(space))
+            carried = joined(carried, space);
+        return false;
+    }
+    if (!active)
+        return false;
+    if (strcmp(word, "define") == 0)
+    {
+        Macro *m = define(f, t + first, n - first);
+        Unit *u = f->unit;
+        const char *comments = joined(carried, space);
+
+        /* only another C file had the condition for it */
+        if (!u)
+        {
+            comments = space + strlen(without_comment(space));
+            comments = joined("\n", comments);
+        }
+        for (Unit *other = units; m && !u && other; other = other->next)
+            if (other->file == f->file)
+                u = other;
+        if (m && !m->function && u)
+        {
+            *result = (Token){ .kind = DEFINE, .first = true, .text = m->name,
+                               .file = f->file, .line = line, .macro = m,
+                               .space = comments, .unit = u };
+            f->has_tokens = true;
+            result->behind = copy(t[n].space[0..rest]);
+            carried = "";
+            found = true;
+        }
+        else
+            space = without_comment(space);
+    }
+    else if (strcmp(word, "undef") == 0 && n > 2)
+    {
+        Macro *m = lookup(t[2].text);
+
+        if (m)
+        {
+            Macro **gone = map_add(&before, string_slice(m->name), sizeof m);
+
+            constant(m);
+            *gone = m;
+            map_remove(&table, string_slice(t[2].text));
+        }
+    }
+    else if (strcmp(word, "include") == 0)
+    {
+        if (has_comment(space))
+            carried = joined(carried, space);
+        include(f, t + 2, n - 2, line);
+        return false;
+    }
+    else if (strcmp(word, "error") == 0)
+        give_up(f->file, line, "this #error counts: is a -D missing?");
+    if (!found && has_comment(space))
+        carried = joined(carried, space);
+    return found;
+}
+
+/* ---- tokens ---- */
+
+/* The next token of the files, or what a macro left. */
+Token pull(void)
+{
+    Token t = { .kind = END, .text = "", .space = "" };
+
+    if (pending)
+    {
+        t = pending->token;
+        pending = pending->next;
+        return t;
+    }
+    while (!closed && frames)
+    {
+        Frame *f = frames;
+        const Token *next = &f->file->tokens[f->at];
+
+        if (next->kind == END)
+        {
+            if (depth != f->conditions)
+                give_up(f->file, next->line, "an #if has no #endif");
+            t = *next;
+            t.space = joined(carried, next->space + f->cut);
+            t.unit = f->unit;
+            carried = "";
+            frames = f->below;
+            if (!frames)
+                return t;
+            carried = frames->carried;
+            if (f->unit && f->unit != frames->unit)
+                put(f->unit, &t);
+            else if (f->unit && f->has_tokens && has_comment(t.space))
+                carried = joined(carried, t.space);
+            t = (Token){ .kind = END, .text = "", .space = "" };
+            continue;
+        }
+        if (next->first && is(next, "#"))
+        {
+            if (directive(f, &t))
+                return t;
+            continue;
+        }
+        f->at++;
+        if (depth && !conditions[depth - 1].active)
+        {
+            f->cut = 0;
+            continue;
+        }
+        f->has_tokens = true;
+        t = *next;
+        t.space = joined(carried, next->space + f->cut);
+        t.unit = f->unit;
+        carried = "";
+        f->cut = 0;
+        braces += is(&t, "{") - is(&t, "}");
+        return t;
+    }
+    return t;
+}
+
+/* a and b as one token */
+void paste(Token *a, const Token *b)
+{
+    a->text = joined(a->is_kept ? written_out(a) : a->text,
+                     b->is_kept ? written_out(b) : b->text);
+    a->is_kept = false;
+    if (a->kind != NAME && a->kind != NUMBER)
+        a->kind = b->kind == NAME && a->kind == SIGN ? NAME : a->kind;
+    a->hidden = NULL;
+}
+
+/* The text of a macro that stayed a name, all of it expanded. */
+const char *written_out(const Token *t)
+{
+    const Macro *m = lookup(t->text);
+    Text text = { NULL };
+    const char *result;
+
+    for (int i = 0; m && i < m->size; i++)
+    {
+        const Macro *own = m->body[i].kind == NAME ? lookup(m->body[i].text)
+            : NULL;
+
+        text_puts(&text, i ? m->body[i].space : "");
+        text_puts(&text, own && own->type ? written_out(&m->body[i])
+                  : m->body[i].text);
+    }
+    result = copy(text_slice(&text));
+    text_free(&text);
+    return result;
+}
+
+const char *stringize(const List *l)
+{
+    Text t = { NULL };
+    const char *result;
+
+    text_putc(&t, '"');
+    for (int i = 0; i < l->count; i++)
+    {
+        const Token *x = &l->all[i];
+        bool quoted = x->kind == STRING || x->kind == CHARACTER;
+
+        if (i && *x->space)
+            text_putc(&t, ' ');
+        if (x->is_kept)
+        {
+            text_puts(&t, written_out(x));
+            continue;
+        }
+        for (const char *p = x->text; *p; p++)
+        {
+            if (quoted && (*p == '"' || *p == '\\'))
+                text_putc(&t, '\\');
+            text_putc(&t, *p);
+        }
+    }
+    text_putc(&t, '"');
+    result = copy(text_slice(&t));
+    text_free(&t);
+    return result;
+}
+
+int parameter(const Macro *m, const Token *t)
+{
+    for (int i = 0; t->kind == NAME && i < m->parameter_count; i++)
+        if (strcmp(m->parameters[i], t->text) == 0)
+            return i;
+    return -1;
+}
+
+/* Put what the macro stands for in front of what is still to be read. */
+void replace(const Macro *m, const Token *name, const List *arguments)
+{
+    List out = { NULL };
+    const Hidden *hidden = hide(name->hidden, m);
+    List *full = need(((size_t)m->parameter_count + 1) * sizeof(List));
+    bool glue = false;
+
+    for (int i = 0; i < m->size; i++)
+    {
+        const Token *t = &m->body[i];
+        int p = parameter(m, t), start = out.count;
+        bool next_glued = i + 1 < m->size && is(&m->body[i + 1], "##");
+
+        if (is(t, "##"))
+        {
+            glue = true;
+            continue;
+        }
+        if (m->function && is(t, "#") && i + 1 < m->size
+            && parameter(m, t + 1) >= 0)
+        {
+            Token text = *t;
+
+            text.kind = STRING;
+            text.text = stringize(&arguments[parameter(m, t + 1)]);
+            add(&out, &text);
+            i++;
+        }
+        else if (p >= 0)
+        {
+            const List *l = &arguments[p];
+
+            if (!glue && !next_glued)
+            {
+                if (!full[p].all)
+                    full[p] = expand(l->all, l->count);
+                l = &full[p];
+            }
+            /* `, ## args` without any */
+            if (glue && !l->count && m->variadic && p == m->parameter_count - 1
+                && out.count && is(&out.all[out.count - 1], ","))
+                out.count--;
+            for (int k = 0; k < l->count; k++)
+            {
+                add(&out, &l->all[k]);
+                if (k == 0)
+                    out.all[out.count - 1].space = t->space;
+            }
+            if (glue && out.count && m->variadic && p == m->parameter_count - 1
+                && start && is(&out.all[start - 1], ","))
+                glue = false;
+        }
+        else
+            add(&out, t);
+        if (glue && start && out.count > start)
+        {
+            paste(&out.all[start - 1], &out.all[start]);
+            for (int k = start; k + 1 < out.count; k++)
+                out.all[k] = out.all[k + 1];
+            out.count--;
+        }
+        glue = false;
+    }
+    for (int i = 0; i < out.count; i++)
+    {
+        Token *t = &out.all[i];
+
+        t->hidden = hide(t->hidden, m);
+        for (const Hidden *h = name->hidden; h; h = h->next)
+            t->hidden = hide(t->hidden, h->macro);
+        t->unit = name->unit;
+        t->file = name->file;
+        t->line = name->line;
+        t->from_macro = true;
+    }
+    (void)hidden;
+    if (out.count)
+    {
+        out.all[0].space = name->space;
+        out.all[0].first = name->first;
+    }
+    else if (has_comment(name->space) || strchr(name->space, '\n'))
+    {
+        /* the space is that of whatever comes next */
+        Token next = pull();
+
+        next.space = joined(name->space, next.space);
+        push(&next);
+    }
+    push_all(out.all, out.count);
+    free(out.all);
+    free(full);
+}
+
+/* The arguments of the macro, whose '(' has been read. */
+List *read_arguments(const Macro *m, const Token *name)
+{
+    List *l = need(((size_t)m->parameter_count + 2) * sizeof(List));
+    int which = 0, level = 0;
+
+    for (;;)
+    {
+        Token t = pull();
+
+        if (t.kind == END)
+            give_up(name->file, name->line,
+                    joined("the arguments have no ')': ", name->text));
+        if (level == 0 && is(&t, ")"))
+            break;
+        level += is(&t, "(") || is(&t, "[") || is(&t, "{");
+        level -= is(&t, ")") || is(&t, "]") || is(&t, "}");
+        if (level == 0 && is(&t, ",")
+            && !(m->variadic && which == m->parameter_count - 1))
+        {
+            if (++which > m->parameter_count)
+                give_up(name->file, name->line,
+                        joined("too many arguments: ", name->text));
+            continue;
+        }
+        if (t.kind != DEFINE)
+            add(&l[which], &t);
+    }
+    if (which + 1 < m->parameter_count - m->variadic)
+        give_up(name->file, name->line,
+                joined("too few arguments: ", name->text));
+    return l;
+}
+
+int format_of(const char *function)
+{
+    const struct { const char *name; int format; } FUNCTIONS[] = {
+        { "printf", 0 }, { "fprintf", 1 }, { "sprintf", 1 },
+        { "snprintf", 2 }, { "dprintf", 1 }, { "scanf", 0 }, { "fscanf", 1 },
+        { "sscanf", 1 }
+    };
+    const int *own = map_find(&formats, string_slice(function));
+
+    if (own)
+        return *own;
+    for (int i = 0; i < len(FUNCTIONS); i++)
+        if (strcmp(FUNCTIONS[i].name, function) == 0)
+            return FUNCTIONS[i].format;
+    return -1;
+}
+
+export int is_format(const char *function)
+{
+    return format_of(function);
+}
+
+/* Is the next token of this kind, or a macro that is a text? */
+bool is_before_text(void)
+{
+    Token t = pull();
+    const Macro *m = t.kind == NAME ? lookup(t.text) : NULL;
+
+    push(&t);
+    return t.kind == STRING
+        || (m && !m->function && m->size && m->body[0].kind == STRING);
+}
+
+bool needs_literal(const Macro *m)
+{
+    if (strcmp(m->type, "text") != 0)
+        return false;
+    return previous.kind == STRING || is(&previous, "#")
+        || (call_depth && calls[call_depth - 1].format >= 0
+            && calls[call_depth - 1].format == calls[call_depth - 1].argument)
+        || (is(&previous, "=")) || is_before_text();
+}
+
+void follow(const Token *t)
+{
+    if (is(t, "(") || is(t, "[") || is(t, "{"))
+    {
+        if (call_depth < len(calls))
+            calls[call_depth++] = (Call){
+                is(t, "(") && previous.kind == NAME ? format_of(previous.text)
+                : -1, 0
+            };
+    }
+    else if ((is(t, ")") || is(t, "]") || is(t, "}")) && call_depth)
+        call_depth--;
+    else if (is(t, ",") && call_depth)
+        calls[call_depth - 1].argument++;
+    previous = *t;
+}
+
+export int atomics;                   /* how often there was _Atomic */
+export Token first_atomic;
+export int overflows;                 /* and gcc's __builtin_add_overflow */
+export Token first_overflow;
+
+/* An operation is atomic here, and no type: take `_Atomic` out, and the
+ * parentheses that it can have. */
+void skip_atomic(const Token *word)
+{
+    Token next = pull();
+    List l = { NULL };
+
+    if (second && word->unit && !atomics++)
+        first_atomic = *word;
+    if (!is(&next, "("))
+    {
+        next.space = word->space;
+        next.first = word->first;
+        push(&next);
+        return;
+    }
+    for (int level = 0;;)
+    {
+        next = pull();
+        level += is(&next, "(") - is(&next, ")");
+        if (level < 0)
+            break;
+        add(&l, &next);
+        if (next.kind == END)
+            break;
+    }
+    if (l.count)
+    {
+        l.all[0].space = word->space;
+        l.all[0].first = word->first;
+    }
+    push_all(l.all, l.count);
+    free(l.all);
+}
+
+/* The next token of the program. */
+Token get(void)
+{
+    for (;;)
+    {
+        Token t = pull(), next;
+        Macro *m;
+
+        if (t.kind == NAME && strcmp(t.text, "__LINE__") == 0)
+        {
+            char line[16];
+
+            sprintf(line, "%d", t.line);
+            t.kind = NUMBER;
+            t.text = copy(string_slice(line));
+        }
+        if (is(&t, "_Atomic"))
+        {
+            skip_atomic(&t);
+            continue;
+        }
+        if (t.kind == NAME && strcmp(t.text, "__FILE__") == 0)
+        {
+            t.kind = STRING;
+            t.text = joined("\"", joined(t.file->path, "\""));
+        }
+        m = t.kind == NAME ? lookup(t.text) : NULL;
+        if (!m || is_hidden(&t, m))
+        {
+            follow(&t);
+            return t;
+        }
+        if (!m->function)
+        {
+            if (!in_condition && constant(m) && !needs_literal(m))
+            {
+                m->is_used = true;
+                follow(&t);
+                t.is_kept = true;
+                return t;
+            }
+            replace(m, &t, NULL);
+            continue;
+        }
+        next = pull();
+        if (!is(&next, "("))
+        {
+            push(&next);
+            follow(&t);
+            return t;
+        }
+        {
+            List *arguments = read_arguments(m, &t);
+
+            m->is_used = true;
+            if (second && strncmp(m->name, "__builtin_", 10) == 0
+                && strstr(m->name, "_overflow") && overflows++ == 0)
+                first_overflow = t;
+            replace(m, &t, arguments);
+            free(arguments);
+        }
+    }
+}
+
+/* ---- constants ---- */
+
+typedef struct
+{
+    const Token *t;
+    int count, at;
+} Reader;
+
+bool at_sign(Reader *r, const char *sign)
+{
+    if (r->at < r->count && is(&r->t[r->at], sign))
+    {
+        r->at++;
+        return true;
+    }
+    return false;
+}
+
+/* How large the numbers of a type are: 0 for an int and what becomes one,
+ * then unsigned, long, unsigned long, float and double; 10 for a name of the
+ * program's. */
+int rank(const char *type)
+{
+    const char[] rest = string_slice(number_words(type)), word;
+    bool is_unsigned = false, is_long = false, is_small = false;
+
+    while (next_part(&rest, " ", &word))
+        if (slice_equal(word, "unsigned"))
+            is_unsigned = true;
+        else if (slice_equal(word, "long"))
+            is_long = true;
+        else if (slice_equal(word, "char") || slice_equal(word, "short")
+                 || slice_equal(word, "bool"))
+            is_small = true;
+        else if (slice_equal(word, "float") || slice_equal(word, "double"))
+            return word[0] == 'f' ? 4 : 5;
+        else if (!slice_equal(word, "int") && !slice_equal(word, "signed"))
+            return 10;
+    return is_small ? 0 : is_long ? 2 + is_unsigned : is_unsigned;
+}
+
+const char *common(const char *a, const char *b)
+{
+    const char *type;
+
+    if (!a || !b || strcmp(a, "text") == 0 || strcmp(b, "text") == 0)
+        return NULL;
+    type = rank(a) >= rank(b) ? a : b;
+    return rank(type) == 0 ? "int" : type;
+}
+
+const char *number_type(const char *text)
+{
+    bool hex = text[0] == '0' && (text[1] == 'x' || text[1] == 'X');
+    bool big = strpbrk(text, "lL") != NULL, unsign = strpbrk(text, "uU")
+        != NULL;
+    unsigned long v;
+
+    if (strchr(text, '.') || (!hex && strpbrk(text, "eE"))
+        || (hex && strpbrk(text, "pP")))
+        return strpbrk(text, "fF") && !hex ? "float" : "double";
+    v = strtoull(text, NULL, 0);
+    if (!big && !unsign && v <= 0x7fffffff)
+        return "int";
+    if (!big && (unsign || hex || text[0] == '0') && v <= 0xffffffff)
+        return "unsigned";
+    return unsign || v > 0x7fffffffffffffff ? "unsigned long" : "long";
+}
+
+const char *name_type(const char *name)
+{
+    const char *const REAL[] = {
+        "M_PI", "M_E", "M_PI_2", "M_PI_4", "M_SQRT2", "HUGE_VAL", "INFINITY",
+        "NAN"
+    };
+
+    if (map_find(&enumerators, string_slice(name)))
+        return "int";
+    if (limit_type(name))
+        return limit_type(name);
+    for (int i = 0; i < len(REAL); i++)
+        if (strcmp(REAL[i], name) == 0)
+            return "double";
+    if (strcmp(name, "NULL") == 0 || !name[1])
+        return NULL;
+    /* what the system defines, such as O_CREAT */
+    for (const char *p = name; *p; p++)
+        if (!isupper(*p) && !isdigit(*p) && *p != '_')
+            return NULL;
+    return is_std_macro(name) || strchr(name, '_') || *name == 'E'
+        || *name == 'S' ? "int" : NULL;
+}
+
+const char *unary_type(Reader *r)
+{
+    const Token *t = &r->t[r->at];
+    const char *type;
+    int at, quals = 0;
+
+    if (r->at >= r->count)
+        return NULL;
+    if (at_sign(r, "("))
+    {
+        if (is_basic(t + 1) || is(t + 1, "const"))
+        {
+            at = r->at;
+            type = read_basic(r->t, &at, &quals, &quals);
+            r->at = at;
+            return at < r->count && at_sign(r, ")") && unary_type(r) ? type
+                : NULL;
+        }
+        if (r->at + 2 < r->count && t[1].kind == NAME && is(&t[2], ")")
+            && (is_std_type(t[1].text)
+                || map_find(&typedefs, string_slice(t[1].text))))
+        {
+            r->at += 2;
+            type = basic_type(t[1].text) ? basic_type(t[1].text) : t[1].text;
+            return unary_type(r) ? type : NULL;
+        }
+        type = any_type(r);
+        return at_sign(r, ")") ? type : NULL;
+    }
+    if (at_sign(r, "-") || at_sign(r, "+") || at_sign(r, "~"))
+    {
+        type = unary_type(r);
+        return type ? common(type, "int") : NULL;
+    }
+    if (at_sign(r, "!"))
+        return unary_type(r) ? "int" : NULL;
+    r->at++;
+    if (is(t, "sizeof"))
+    {
+        int level = 0;
+
+        if (r->at >= r->count || !is(&r->t[r->at], "("))
+            return NULL;
+        do
+        {
+            level += is(&r->t[r->at], "(") - is(&r->t[r->at], ")");
+            r->at++;
+        } while (level && r->at < r->count);
+        return level ? NULL : "size_t";
+    }
+    switch (t->kind)
+    {
+    case NUMBER: return number_type(t->text);
+    case CHARACTER: return *t->text == 'L' ? NULL : "int";
+    case STRING:
+        while (r->at < r->count && r->t[r->at].kind == STRING)
+            r->at++;
+        return "text";
+    case NAME:
+    {
+        Macro *m = lookup(t->text);
+
+        if (r->at < r->count && is(&r->t[r->at], "("))
+            return NULL;
+        if (m)
+            return constant(m) ? m->type : NULL;
+        return name_type(t->text);
+    }
+    default: return NULL;
+    }
+}
+
+const char *binary_type(Reader *r, int level)
+{
+    const char *a = unary_type(r), *b;
+
+    while (a && r->at < r->count && level_of(&r->t[r->at]) >= level)
+    {
+        int own = level_of(&r->t[r->at++]);
+
+        b = binary_type(r, own + 1);
+        if (own == 1 || own == 2 || own == 6 || own == 7)
+            a = common(a, b) ? "int" : NULL;
+        else
+            a = own == 8 && common(a, b) ? common(a, "int") : common(a, b);
+    }
+    return a;
+}
+
+const char *any_type(Reader *r)
+{
+    const char *a = binary_type(r, 1), *b;
+
+    if (!a || !at_sign(r, "?"))
+        return a;
+    a = any_type(r);
+    if (!a || !at_sign(r, ":"))
+        return NULL;
+    b = any_type(r);
+    return common(a, b);
+}
+
+/* Text next to other text has to be written out. */
+List only_text(const List *l)
+{
+    List result = { NULL };
+
+    for (int i = 0; i < l->count; i++)
+    {
+        const Macro *m = l->all[i].kind == NAME ? lookup(l->all[i].text)
+            : NULL;
+
+        if (m)
+            for (int k = 0; k < m->value_size; k++)
+                add(&result, &m->value[k]);
+        else
+            add(&result, &l->all[i]);
+    }
+    return result;
+}
+
+/* Can the macro be a constant?  Then it has a type and a value. */
+export bool constant(Macro *m)
+{
+    Reader r;
+    List l;
+
+    if (m->state == 2)
+        return m->type != NULL;
+    if (m->state == 1 || m->function || m->size == 0 || !m->file)
+        return false;
+    m->state = 1;
+    if (!map_find(&unstable, string_slice(m->name))
+        && !is_reserved(m->name) && !is_c_word(m->name)
+        && strcmp(m->name, "bool") != 0 && strcmp(m->name, "true") != 0
+        && strcmp(m->name, "false") != 0 && strcmp(m->name, "NULL") != 0)
+    {
+        l = expand(m->body, m->size);
+        r = (Reader){ l.all, l.count, 0 };
+        m->type = any_type(&r);
+        if (r.at < l.count)
+            m->type = NULL;
+        if (m->type && strcmp(m->type, "text") == 0)
+            l = only_text(&l);
+        m->value = l.all;
+        m->value_size = l.count;
+    }
+    m->state = 2;
+    return m->type != NULL;
+}
+
+/* ---- files ---- */
+
+void predefine(const char *name, const char *value, Kind kind)
+{
+    Macro *m = need(sizeof *m);
+
+    m->name = name;
+    m->body = need(sizeof(Token));
+    m->body[0] = (Token){ .kind = kind, .text = value, .space = "" };
+    m->size = *value != 0;
+    set_macro(m);
+}
+
+File *prelude;
+
+void predefine_all(void)
+{
+    const char *const ONES[] = {
+        "__STDC__", "__STDC_HOSTED__", "__linux__", "__linux", "linux",
+        "__unix__", "__unix", "unix", "__x86_64__", "__x86_64", "__amd64__",
+        "__LP64__", "_LP64", "__CHAR_UNSIGNED__", "NDEBUG_"
+    };
+    const char *const LETTERS = "diouxX", *const SIZES[] = {
+        "8", "16", "32", "64", "MAX", "PTR"
+    };
+
+    for (int i = 0; i < len(ONES); i++)
+        predefine(ONES[i], "1", NUMBER);
+    predefine("__STDC_VERSION__", "199901", NUMBER);
+    if (!prelude)
+    {
+        prelude = need(sizeof *prelude);
+        read_tokens(prelude, string_slice(PRELUDE));
+    }
+    for (const Token *t = prelude->tokens; t->kind != END;)
+    {
+        int n = 2;
+
+        while (t[n].kind != END && !t[n].first)
+            n++;
+        set_macro(read_macro(NULL, t + 2, n - 2));
+        t += n;
+    }
+    for (int i = 0; LETTERS[i]; i++)
+        for (int k = 0; k < len(SIZES); k++)
+        {
+            /* the lengths that C's formats have for these sizes */
+            const char *wide = k >= 3 ? "l" : "";
+            const char *read = k == 0 ? "hh" : k == 1 ? "h" : wide;
+            char letter[2] = "", name[16], text[8];
+
+            letter[0] = LETTERS[i];
+            sprintf(name, "PRI%s%s", letter, SIZES[k]);
+            sprintf(text, "\"%s%s\"", wide, letter);
+            predefine(copy(string_slice(name)), copy(string_slice(text)),
+                      STRING);
+            sprintf(name, "SCN%s%s", letter, SIZES[k]);
+            sprintf(text, "\"%s%s\"", read, letter);
+            predefine(copy(string_slice(name)), copy(string_slice(text)),
+                      STRING);
+        }
+    for (size_t i = 0; i < definition_count; i++)
+    {
+        const char *equals = strchr(definitions[i], '=');
+        const char *value = equals ? equals + 1 : "1";
+
+        predefine(equals ? copy(definitions[i][0..equals - definitions[i]])
+                  : definitions[i], value,
+                  isdigit(*value) ? NUMBER : *value == '"' ? STRING : NAME);
+    }
+}
+
+/* Read one C file and what it includes. */
+export void preprocess(File *f)
+{
+    Frame *frame = need(sizeof *frame);
+    Unit *u;
+
+    map_free(&table);
+    map_free(&before);
+    map_free(&included);
+    depth = braces = call_depth = 0;
+    carried = "";
+    previous = (Token){ .kind = END };
+    predefine_all();
+    (void)unit_of(f);
+    u = last_unit;
+    frame->file = f;
+    frame->unit = u;
+    frames = frame;
+    for (;;)
+    {
+        Token t = get();
+
+        if (t.unit)
+            put(t.unit, &t);
+        if (t.kind == END)
+            break;
+    }
+    for (MapItem *i = map_first(&table); i; i = map_next(i))
+        constant(*(Macro * *)i->value);
+}
+
+/* The tokens can need gigabytes. */
+export void free_units(void)
+{
+    for (Unit *u = units; u; u = u->next)
+    {
+        free(u->tokens);
+        u->tokens = NULL;
+    }
+}
+
+/* Forget everything but what the second time has to know. */
+export void begin_again(void)
+{
+    free_units();
+    units = last_unit = NULL;
+    map_free(&places);
+    second = true;
+}
+
+/* What the program may have expected of a header: code for it is left out. */
+export void print_missing(void)
+{
+    Text t = { NULL };
+    int n = 0;
+
+    for (MapItem *i = map_first(&asked); i; i = map_next(i))
+        if (!map_find(&given, i->key) && n++ < 12)
+            text_printf(&t, "%s%s", n > 1 ? ", " : "", i->key.ptr);
+    if (n)
+        fprintf(stderr, "%d name%s that #if asks for %s defined nowhere, "
+                "and what depends on that is left out: %s%s\n", n,
+                n > 1 ? "s" : "", n > 1 ? "are" : "is", t.bytes,
+                n > 12 ? ", ..." : "");
+    text_free(&t);
+}
+
+/* The macros with parameters that the program used. */
+export void print_expanded(void)
+{
+    Text t = { NULL };
+    int n = 0;
+
+    for (MapItem *i = map_first(&places); i; i = map_next(i))
+    {
+        const Macro *m = *(Macro * *)i->value;
+
+        if (m->function && m->is_used && n++ < 12)
+            text_printf(&t, "%s%s", n > 1 ? ", " : "", m->name);
+    }
+    if (n)
+        fprintf(stderr, "%d macro%s with parameters expanded where they were "
+                "used: %s%s\n", n, n > 1 ? "s" : "", t.bytes,
+                n > 12 ? ", ..." : "");
+    text_free(&t);
+}

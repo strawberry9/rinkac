@@ -1,0 +1,27 @@
+// An array whose size is known only when the program runs.
+import std;
+
+int main(void)
+{
+    size_t count = 0;
+    double *marks;
+    double total = 0;
+
+    if (scanf("%zu", &count) != 1 || count == 0)
+        return 1;
+    marks = malloc(count * sizeof *marks);
+    if (!marks)
+    {
+        fprintf(stderr, "no memory for %v marks\n", count);
+        return 1;
+    }
+    defer free(marks);
+    for (size_t i = 0; i < count; i++)
+    {
+        if (scanf("%lf", &marks[i]) != 1)
+            return 1;
+        total += marks[i];
+    }
+    printf("%v marks, %.2f on average, the last was %v\n", count, total / (double)count, marks[count - 1]);
+    return 0;
+}

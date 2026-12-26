@@ -1,0 +1,45 @@
+// A file of records, one of which is changed in place.
+import std;
+
+typedef struct
+{
+    int number;
+    char owner[20];
+    double balance;
+} Account;
+
+const char *const NAME = "/tmp/rinkac-book-accounts.dat";
+
+// Adds an amount to the account at a place in the file.
+bool deposit(FILE *f, long place, double amount)
+{
+    Account a;
+
+    if (fseek(f, place * (long)sizeof a, SEEK_SET) != 0 || fread(&a, sizeof a, 1, f) != 1)
+        return false;
+    a.balance += amount;
+    fseek(f, place * (long)sizeof a, SEEK_SET);
+    return fwrite(&a, sizeof a, 1, f) == 1;
+}
+
+int main(void)
+{
+    const Account first[] = { { 101, "Okafor", 250.0 }, { 102, "Lindqvist", 80.5 }, { 103, "Tanaka", 1200.0 } };
+    FILE *f = fopen(NAME, "w+");
+    Account a;
+
+    if (!f)
+        return 1;
+    defer fclose(f);
+    fwrite(first, sizeof first[0], len(first), f);
+    if (!deposit(f, 1, 19.5))
+        printf("there is no such account\n");
+    if (!deposit(f, 7, 1.0))
+        printf("there is no account at place 7\n");
+    rewind(f);
+    while (fread(&a, sizeof a, 1, f) == 1)
+        printf("%d %-10s %8.2f\n", a.number, a.owner, a.balance);
+    printf("the file has %v bytes, %v for each record\n", ftell(f), sizeof a);
+    remove(NAME);
+    return 0;
+}

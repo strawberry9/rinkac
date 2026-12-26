@@ -1,0 +1,197 @@
+/* Machine
+ *
+ * Shows: functions as values.  Every instruction of this small stack machine
+ * is a pointer to a function, in a table that names each entry by its
+ * operation; the table is const, so it exists once although it stands in a
+ * function.  What goes wrong in a program is a value too, and stops only the
+ * machine.  Operations and faults are printed by the names they have here. */
+import std;
+
+typedef enum
+{
+    PUSH, ADD, MULTIPLY, DECREMENT, SWAP, OVER, COPY, DROP, JUMP_UNLESS, JUMP,
+    PRINT, HALT, OPERATIONS
+} Operation;
+
+typedef struct
+{
+    Operation operation;
+    long operand;
+} Instruction;
+
+typedef enum { NONE, HALTED, UNDERFLOW, STACK_FULL, TOO_LARGE, BAD_JUMP } Fault;
+
+const int DEPTH = 8;
+
+typedef struct
+{
+    const Instruction *program;
+    long length, at, steps;
+    long stack[DEPTH];
+    int depth;
+} Machine;
+
+typedef Fault (*Action)(Machine *, long);
+
+/* What to do, and what the stack has to hold before. */
+typedef struct
+{
+    Action action;
+    int needs;
+} Entry;
+
+const Entry *entry(Operation operation)
+{
+    const Entry table[] = {
+        [PUSH] = { push, 0 },
+        [ADD] = { add, 2 },
+        [MULTIPLY] = { multiply, 2 },
+        [DECREMENT] = { decrement, 1 },
+        [SWAP] = { swap, 2 },
+        [OVER] = { over, 2 },
+        [COPY] = { copy, 1 },
+        [DROP] = { drop, 1 },
+        [JUMP_UNLESS] = { jump_unless, 1 },
+        [JUMP] = { jump, 0 },
+        [PRINT] = { print, 1 },
+        [HALT] = { halt, 0 }
+    };
+
+    static_assert(len(table) == OPERATIONS,
+                  "every operation has an entry");
+    return &table[operation];
+}
+
+long pop(Machine *m)
+{
+    return m->stack[--m->depth];
+}
+
+Fault push(Machine *m, long value)
+{
+    if (m->depth == DEPTH)
+        return STACK_FULL;
+    m->stack[m->depth++] = value;
+    return NONE;
+}
+
+Fault add(Machine *m, long unused)
+{
+    long b = pop(m), a = pop(m);
+
+    if (b > 0 ? a > LONG_MAX - b : a < LONG_MIN - b)
+        return TOO_LARGE;
+    return push(m, a + b);
+}
+
+/* only for numbers that are not negative */
+Fault multiply(Machine *m, long unused)
+{
+    long b = pop(m), a = pop(m);
+
+    if (a < 0 || b < 0 || (b > 0 && a > LONG_MAX / b))
+        return TOO_LARGE;
+    return push(m, a * b);
+}
+
+Fault decrement(Machine *m, long unused)
+{
+    if (m->stack[m->depth - 1] == LONG_MIN)
+        return TOO_LARGE;
+    m->stack[m->depth - 1]--;
+    return NONE;
+}
+
+Fault swap(Machine *m, long unused)
+{
+    long b = pop(m), a = pop(m);
+
+    push(m, b);
+    return push(m, a);
+}
+
+Fault over(Machine *m, long unused)
+{
+    return push(m, m->stack[m->depth - 2]);
+}
+
+Fault copy(Machine *m, long unused)
+{
+    return push(m, m->stack[m->depth - 1]);
+}
+
+Fault drop(Machine *m, long unused)
+{
+    pop(m);
+    return NONE;
+}
+
+Fault jump(Machine *m, long target)
+{
+    m->at = target;
+    return NONE;
+}
+
+Fault jump_unless(Machine *m, long target)
+{
+    return pop(m) ? NONE : jump(m, target);
+}
+
+Fault print(Machine *m, long unused)
+{
+    printf("  prints %v\n", pop(m));
+    return NONE;
+}
+
+Fault halt(Machine *m, long unused)
+{
+    return HALTED;
+}
+
+/* Run the program, of at least one instruction, to its end or to its first
+ * mistake. */
+void run(const char *title, const Instruction *program, size_t length)
+{
+    Machine m = { .program = program, .length = length };
+    const Instruction *i = NULL;
+    Fault fault = NONE;
+
+    printf("%s\n", title);
+    while (!fault)
+    {
+        if (m.at < 0 || m.at >= m.length)
+        {
+            fault = BAD_JUMP;
+            break;
+        }
+        i = &m.program[m.at++];
+        m.steps++;
+        const Entry *e = entry(i->operation);
+        fault = m.depth < e->needs ? UNDERFLOW : e->action(&m, i->operand);
+    }
+    printf("  line %v, %v: %v; steps: %v\n", i - program, i->operation, fault,
+           m.steps);
+}
+
+void main(void)
+{
+    /* n! for the n on line 0: the stack holds the product and n */
+    Instruction factorial[] = {
+        { PUSH, 10 }, { PUSH, 1 }, { SWAP },
+        { COPY }, { JUMP_UNLESS, 11 },
+        { SWAP }, { OVER }, { MULTIPLY }, { SWAP }, { DECREMENT },
+        { JUMP, 3 },
+        { DROP }, { PRINT }, { HALT }
+    };
+    const size_t length = len(factorial);
+
+    run("10!", factorial, length);
+    factorial[0].operand = 20;
+    run("20!", factorial, length);
+    factorial[0].operand = 21;
+    run("21!", factorial, length);
+
+    run("add without operands", (Instruction[]){ { PUSH, 1 }, { ADD } }, 2);
+    run("push for ever", (Instruction[]){ { PUSH, 1 }, { JUMP, 0 } }, 2);
+    run("jump away", (Instruction[]){ { JUMP, 99 } }, 1);
+}

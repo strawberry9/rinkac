@@ -1,0 +1,11 @@
+/* std::rinka::text - text that grows, text as a slice of bytes, and numbers
+ * and characters in it */
+export module builder "text/builder.rkc";
+export module slices "text/slices.rkc";
+export module parsing "text/parsing.rkc";
+export module unicode "text/unicode.rkc";
+
+export import std::rinka::text::builder;
+export import std::rinka::text::slices;
+export import std::rinka::text::parsing;
+export import std::rinka::text::unicode;

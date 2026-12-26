@@ -1,0 +1,75 @@
+// A binary search tree: sorting and searching in one structure.
+import std;
+
+typedef struct Tree Tree;
+struct Tree
+{
+    int value;
+    Tree *left, *right;
+};
+
+// Adds a value to the tree, and returns the tree.  A value is kept once.
+Tree *insert(Tree *t, int value)
+{
+    if (!t)
+    {
+        t = need(sizeof *t);
+        t->value = value;
+    }
+    else if (value < t->value)
+        t->left = insert(t->left, value);
+    else if (value > t->value)
+        t->right = insert(t->right, value);
+    return t;
+}
+
+bool contains(const Tree *t, int value)
+{
+    while (t && t->value != value)
+        t = value < t->value ? t->left : t->right;
+    return t != NULL;
+}
+
+// Left subtree, the node, right subtree: that is ascending order.
+void print(const Tree *t)
+{
+    if (!t)
+        return;
+    print(t->left);
+    printf("%v ", t->value);
+    print(t->right);
+}
+
+int depth(const Tree *t)
+{
+    int left, right;
+
+    if (!t)
+        return 0;
+    left = depth(t->left);
+    right = depth(t->right);
+    return 1 + (left > right ? left : right);
+}
+
+void release(Tree *t)
+{
+    if (!t)
+        return;
+    release(t->left);
+    release(t->right);
+    free(t);
+}
+
+int main(void)
+{
+    const int values[] = { 50, 30, 70, 20, 40, 60, 80, 30, 65 };
+    Tree *tree = NULL;
+
+    for (int i = 0; i < len(values); i++)
+        tree = insert(tree, values[i]);
+    print(tree);
+    printf("\n%v levels; 65 is %v, 66 is %v\n", depth(tree), contains(tree, 65) ? "there" : "missing",
+           contains(tree, 66) ? "there" : "missing");
+    release(tree);
+    return 0;
+}

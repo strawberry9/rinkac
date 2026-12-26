@@ -1,0 +1,13 @@
+// One block, given back twice.
+import std;
+
+int main(void)
+{
+    int *numbers = need(10 * sizeof *numbers);
+    int *same = numbers;
+
+    numbers[0] = 1;
+    free(numbers);
+    free(same);
+    return 0;
+}

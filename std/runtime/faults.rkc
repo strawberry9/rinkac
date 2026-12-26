@@ -1,0 +1,438 @@
+/* std::runtime::faults - a program that the processor stops says where
+ *
+ * A null pointer, another address that is not memory, a division by zero and
+ * a stack that is full end the program by a signal.  Before that, it writes
+ * to standard error what happened, in which line, and the calls that led
+ * there, as far as the compiler has listed the lines: those of the program,
+ * not those of std.  For a fault in other code, it is the line that called
+ * it.  abort says the same of itself. */
+import std;
+import std::runtime::sys;
+import std::stdc::signals::OF_FAULTS;
+
+/* The section .rinka.lines, which src/gen.c describes. */
+typedef struct
+{
+    unsigned address;
+    unsigned line;
+} Place;
+
+const unsigned FILE_NAME = UINT_MAX;        /* its address is that of a name */
+const unsigned CALLER = UINT_MAX - 1;       /* its address is a Rule */
+const unsigned BY_RBP = 1;                 /* the Rule of a function with a frame */
+
+extern const Place __lines[], __lines_end[];
+extern const char _etext[];             /* the end of what cannot be changed */
+
+typedef struct
+{
+    void *base;
+    int flags;
+    size_t size;
+} Stack;
+
+typedef struct
+{
+    void (*handler)(int, const Fault *, const unsigned long *);
+    unsigned long flags;
+    void (*restorer)(void);
+    unsigned long mask;
+} Action;
+
+const int SI_KERNEL = 128;
+const char RET = 0xc3;                  /* the instruction */
+
+typedef struct
+{
+    int signal, error, code, unused;
+    size_t address;
+} Fault;
+
+/* Where a function is: its code, and the registers that find its caller. */
+export typedef struct
+{
+    size_t pc, sp, bp;
+} Frame;
+
+extern void __sigreturn(void);              /* asm/sigreturn.s */
+
+const size_t ROOM = 32768;
+const int MOST = 24;                  /* calls that are listed */
+char room[ROOM];                        /* the stack of the handler */
+bool watching;
+
+typedef struct
+{
+    char s[400];
+    size_t n;
+} Text;
+
+void add(Text *t, const char *s)
+{
+    for (; *s && t->n < sizeof t->s; s++)
+        t->s[t->n++] = *s;
+}
+
+void add_number(Text *t, unsigned long n, unsigned base)
+{
+    char digits[24];
+    size_t k = sizeof digits;
+
+    digits[--k] = 0;
+    do
+    {
+        digits[--k] = "0123456789abcdef"[n % base];
+        n /= base;
+    } while (n);
+    add(t, base == 16 ? "0x" : "");
+    add(t, &digits[k]);
+}
+
+void put(Text *t)
+{
+    sys3(SYS_WRITE, 2, (long)t->s, (long)t->n);
+    t->n = 0;
+}
+
+/* The file and line of the code at an address; false if nobody knows. */
+bool find(size_t address, const char **file, unsigned *line)
+{
+    const char *name = NULL;
+    size_t best = 0;
+
+    *line = 0;
+    for (const Place *p = __lines; p < __lines_end; p++)
+    {
+        if (p->line == FILE_NAME)
+        {
+            name = (const char *)(size_t)p->address;
+        }
+        else if (p->line != CALLER && p->address <= address
+                 && p->address >= best)
+        {
+            best = p->address;
+            *line = p->line;
+            *file = name;
+        }
+    }
+    return *line != 0;
+}
+
+/* How the function finds its caller whose code is at this address; 0 if the
+ * list has no such function.  It can have another rule from some place on. */
+unsigned rule_at(size_t address)
+{
+    unsigned rule = 0, next = 0;
+    size_t start = 0;
+    bool first = false, inside = false;
+
+    for (const Place *p = __lines; p < __lines_end; p++)
+    {
+        if (p->line == FILE_NAME)
+            continue;
+        if (p->line == CALLER)
+        {
+            next = p->address;
+            first = true;
+        }
+        else if (first)
+        {
+            if (inside && start <= address && address < p->address)
+                return rule;
+            rule = next;
+            start = p->address;
+            first = false;
+            inside = true;
+        }
+        else if (p->line == 0 && inside)
+        {
+            if (start <= address && address < p->address)
+                return rule;
+            inside = false;
+        }
+    }
+    return 0;
+}
+
+/* Where the stack of this thread ends: at its own block, which %fs points
+ * to.  The system is asked, as the block has its address too, but may be
+ * overwritten by what went wrong. */
+size_t stack_top(void)
+{
+    const long ARCH_GET_FS = 0x1003;
+    size_t top = 0;
+
+    if (sys2(SYS_ARCH_PRCTL, ARCH_GET_FS, (long)&top) != 0)
+        asm("movq %fs:0, %rax", top = %rax);
+    return top;
+}
+
+/* Make f the frame of its caller; false if that cannot be found. */
+bool up(Frame *f, size_t top)
+{
+    unsigned rule = rule_at(f->pc);
+    size_t at, pushed;
+
+    if (rule == 0)
+        return false;
+    if (rule == BY_RBP)
+    {
+        at = f->bp + 8;
+        if (f->bp < f->sp || at % 8 != 0 || at + 8 > top)
+            return false;
+        f->bp = *(const size_t *)f->bp;
+    }
+    else
+    {
+        at = f->sp + (rule >> 8);
+        pushed = rule >> 4 & 15;
+        if (at % 8 != 0 || at < f->sp || at + 8 > top)
+            return false;
+        if (pushed != 15)
+            f->bp = *(const size_t *)(at - 8 * (pushed + 1));
+    }
+    f->pc = *(const size_t *)at - 1;
+    f->sp = at + 8;
+    return true;
+}
+
+/* Make f the nearest frame of code that has lines, itself or a caller.
+ * Code that the list does not know at all is expected to have called
+ * nothing else: what it returns to is the first address of known code on
+ * the stack. */
+bool known(Frame *f, size_t top, const char **file, unsigned *line)
+{
+    bool searched = false;
+
+    for (int n = 0; n < 64; n++)
+    {
+        if (find(f->pc, file, line))
+            return true;
+        if (up(f, top))
+            continue;
+        if (searched || rule_at(f->pc) != 0)
+            return false;
+        searched = true;
+        if (top - f->sp > 8 * 65536)
+            top = f->sp + 8 * 65536;
+        for (const size_t *p = (const size_t *)f->sp;; p++)
+        {
+            if ((size_t)p + 8 > top)
+                return false;
+            if (*p > 1 && rule_at(*p - 1) != 0)
+            {
+                f->pc = *p - 1;
+                f->sp = (size_t)p + 8;
+                break;
+            }
+        }
+    }
+    return false;
+}
+
+/* One line of the list: this line of the program has called, so many times
+ * in a row. */
+void put_call(const char *file, unsigned line, unsigned times)
+{
+    Text t;
+
+    t.n = 0;
+    add(&t, "    called from ");
+    add(&t, file);
+    add(&t, ":");
+    add_number(&t, line, 10);
+    if (times > 1)
+    {
+        add(&t, ", ");
+        add_number(&t, times, 10);
+        add(&t, " times");
+    }
+    add(&t, "\n");
+    put(&t);
+}
+
+/* List the calls that led to f, the last one first. */
+void list_calls(Frame *f, size_t top)
+{
+    const char *file = NULL, *last_file = NULL;
+    unsigned line, last = 0, times = 0;
+    int listed = 0;
+
+    for (int n = 0; n < 100000 && up(f, top); n++)
+    {
+        if (!find(f->pc, &file, &line))
+            continue;                 /* code of std */
+        if (line == last && file == last_file)
+        {
+            times++;
+            continue;
+        }
+        if (times)
+            put_call(last_file, last, times);
+        if (++listed > MOST)
+        {
+            sys3(SYS_WRITE, 2, (long)"    ...\n", 8);
+            return;
+        }
+        last_file = file;
+        last = line;
+        times = 1;
+    }
+    if (times)
+        put_call(last_file, last, times);
+}
+
+void handle(int sig, const Fault *fault, const unsigned long *context)
+{
+    /* where the registers are in what the system passes */
+    const int RBP = 15, RSP = 20, RIP = 21;
+    Frame f = { context[RIP], context[RSP], context[RBP] };
+    size_t pc = f.pc, sp = f.sp, top = stack_top();
+    const char *file = NULL;
+    unsigned line;
+    bool full = false;
+    Text t;
+
+    t.n = 0;
+    if (fault->code <= 0)
+    {
+        /* sent by a program, not by the processor: it ends this one as if
+         * nobody had looked */
+        sys3(SYS_TGKILL, sys0(SYS_GETPID), sys0(SYS_GETTID), sig);
+        return;
+    }
+    if (known(&f, top, &file, &line))
+    {
+        add(&t, file);
+        add(&t, ":");
+        add_number(&t, line, 10);
+        add(&t, f.sp != sp ? ": in what is called here, " : ": ");
+    }
+    if (sig == SIGFPE)
+    {
+        add(&t, "a division by zero");
+    }
+    else if (fault->code == SI_KERNEL)
+    {
+        /* the processor refuses the address before any memory is asked:
+         * the system passes none, which is not a null pointer */
+        if (line && f.sp == sp && *(const char *)pc == RET)
+            add(&t, "the function cannot return, as the place that it was "
+                "called from is overwritten: has it written past the end "
+                "of an array of its own?");
+        else
+            add(&t, "an address is used that no memory can have: was a "
+                "pointer overwritten, as by writing past the end of an "
+                "array, or never given a value?");
+    }
+    else if (fault->address < 65536)
+    {
+        add(&t, "a null pointer is used");
+    }
+    else if (fault->address == pc)
+    {
+        /* not an instruction that used a wrong address: there is none.
+         * This comes before the stack is looked at, as the address may
+         * be in it */
+        add(&t, "the program went on at the address ");
+        add_number(&t, pc, 16);
+        add(&t, ", where there is no code: has a function written past "
+            "the end of an array of its own, or is a pointer to a function "
+            "wrong?");
+    }
+    else if (fault->address >= 0x400000 && fault->address < (size_t)_etext)
+    {
+        /* all of the program can be read, so this is a store */
+        add(&t, "the address ");
+        add_number(&t, fault->address, 16);
+        add(&t, " is written to, and it is in the part of the program that "
+            "cannot be changed: is it a string literal, or a constant?");
+    }
+    else if (top > sp && fault->address >= top
+             && fault->address - top < 0x10000000)
+    {
+        /* above all that the functions have: nothing grows there */
+        add(&t, "the address ");
+        add_number(&t, fault->address, 16);
+        add(&t, " is used, which is past the end of the stack: is more "
+            "read or written than an array has?");
+    }
+    else if (fault->address - sp < 65536 || sp - fault->address < 1048576)
+    {
+        add(&t, "the stack is full: does a function call itself without "
+            "end?");
+        full = true;
+    }
+    else
+    {
+        add(&t, "the address ");
+        add_number(&t, fault->address, 16);
+        add(&t, " is used, which is not memory that the program has");
+        /* below the program itself there is nothing: so far from 0 leads
+         * an index, or a member of a large structure */
+        if (fault->address < 0x400000)
+            add(&t, ": is a null pointer used, with a large index?");
+    }
+    if (!line && fault->address != pc)
+    {
+        add(&t, ", by the code at ");
+        add_number(&t, pc, 16);
+    }
+    add(&t, "\n");
+    put(&t);
+    if (line && !full)
+        list_calls(&f, top);
+    /* the instruction is tried again, and this time ends the program */
+}
+
+/* For abort, whose frame f is: say where the program has called it, and the
+ * calls that led there.  If std has called it, where that was is said
+ * already. */
+export void __abort_calls(Frame f)
+{
+    size_t top, sp;
+    const char *file = NULL;
+    unsigned line;
+    Text t;
+
+    if (!watching)
+        return;
+    top = stack_top();
+    if (!up(&f, top))
+        return;
+    sp = f.sp;
+    if (!known(&f, top, &file, &line))
+        return;
+    if (f.sp == sp)
+    {
+        t.n = 0;
+        add(&t, file);
+        add(&t, ":");
+        add_number(&t, line, 10);
+        add(&t, ": abort is called\n");
+        put(&t);
+    }
+    else if (!std::runtime::bounds::__place_shown)
+    {
+        put_call(file, line, 1);      /* it has called what gave up */
+    }
+    list_calls(&f, top);
+}
+
+/* Called by asm/start.s before main. */
+extern void __watch_faults(void)
+{
+    Stack stack = { room, 0, ROOM };
+    Action action;
+
+    /* with information, a restorer, on a stack of its own, and only once */
+    action.handler = handle;
+    action.flags = 0x4 | 0x04000000 | 0x08000000 | 0x80000000u;
+    action.restorer = __sigreturn;
+    action.mask = OF_FAULTS;
+    sys2(SYS_SIGALTSTACK, (long)&stack, 0);
+    sys4(SYS_SIGACTION, SIGSEGV, (long)&action, 0, 8);
+    sys4(SYS_SIGACTION, SIGBUS, (long)&action, 0, 8);
+    sys4(SYS_SIGACTION, SIGFPE, (long)&action, 0, 8);
+    watching = true;
+}

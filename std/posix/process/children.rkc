@@ -1,0 +1,159 @@
+/* std::posix::process::children - processes: this one, new ones, others */
+import std;
+import std::runtime::sys;
+import std::runtime::locks;
+import std::stdc::memory::heap_rests;
+import std::stdc::memory::heap_goes_on;
+import std::stdc::process::__environ;
+
+export const int WNOHANG = 1, WUNTRACED = 2, WCONTINUED = 8;
+
+export extern int getpid(void)
+{
+    return (int)sys0(SYS_GETPID);
+}
+export extern int getppid(void)
+{
+    return (int)sys0(SYS_GETPPID);
+}
+export extern unsigned getuid(void)
+{
+    return (unsigned)sys0(SYS_GETUID);
+}
+export extern unsigned geteuid(void)
+{
+    return (unsigned)sys0(SYS_GETEUID);
+}
+export extern unsigned getgid(void)
+{
+    return (unsigned)sys0(SYS_GETGID);
+}
+export extern unsigned getegid(void)
+{
+    return (unsigned)sys0(SYS_GETEGID);
+}
+
+/* Go on twice: 0 is returned in the new process, its number in this one.
+ * Call fflush(NULL) first, or both may write what is still in buffers.  The
+ * new process has only this thread. */
+export extern nodiscard int fork(void)
+{
+    long r;
+
+    heap_rests();             /* so that the heap is in order there */
+    r = sys0(SYS_FORK);
+    heap_goes_on(r == 0);
+    return (int)sysret(r);
+}
+
+/* Become another program.  These only return if that fails. */
+export extern int execve(const char *path, const char *const *argv,
+                        const char *const *envp)
+{
+    return (int)sysret(sys3(SYS_EXECVE, (long)path, (long)argv, (long)envp));
+}
+export extern int execv(const char *path, const char *const *argv)
+{
+    return execve(path, argv, __environ);
+}
+
+/* This one looks for a name without a / in the directories of PATH. */
+export extern int execvp(const char *name, const char *const *argv)
+{
+    char path[4096];
+    const char *dir, *end;
+    size_t n;
+    int why = ENOENT;
+
+    if (strchr(name, '/'))
+        return execv(name, argv);
+    dir = getenv("PATH");
+    if (!dir)
+        dir = "/usr/local/bin:/bin:/usr/bin";
+    for (;; dir = end + 1)
+    {
+        end = strchr(dir, ':');
+        if (!end)
+            end = dir + strlen(dir);
+        n = (size_t)(end - dir);
+        if (*name && n + strlen(name) + 2 <= sizeof path)
+        {
+            memcpy(path, dir, n);
+            if (n > 0)
+                path[n++] = '/';
+            strcpy(path + n, name);
+            execv(path, argv);
+            if (errno == EACCES)
+                why = EACCES;
+            else if (errno != ENOENT && errno != ENOTDIR)
+                return -1;
+        }
+        if (!*end)
+            break;
+    }
+    errno = why;
+    return -1;
+}
+
+/* These have the arguments one by one, with a NULL after the last. */
+int execute(bool search, const char *name, const char *first, va_list ap)
+{
+    const char *argv[1024], *arg = first;
+    size_t n = 0;
+
+    for (; arg; arg = va_arg(ap, const char *))
+    {
+        if (n == len(argv) - 1)
+        {
+            errno = E2BIG;
+            return -1;
+        }
+        argv[n++] = arg;
+    }
+    argv[n] = NULL;
+    return search ? execvp(name, argv) : execv(name, argv);
+}
+
+export extern int execl(const char *path, const char *arg, ...)
+{
+    va_list ap;
+    int r;
+
+    va_start(ap, arg);
+    r = execute(false, path, arg, ap);
+    va_end(ap);
+    return r;
+}
+
+export extern int execlp(const char *name, const char *arg, ...)
+{
+    va_list ap;
+    int r;
+
+    va_start(ap, arg);
+    r = execute(true, name, arg, ap);
+    va_end(ap);
+    return r;
+}
+
+/* Wait for the child `pid`, or for any if that is -1, to end.  Returns which
+ * one did, or with WNOHANG 0 if none has yet. */
+export extern int waitpid(int pid, int *status, int options)
+{
+    return (int)sysret(sys4(SYS_WAIT4, pid, (long)status, options, 0));
+}
+export extern int wait(int *status)
+{
+    return waitpid(-1, status, 0);
+}
+
+/* Send a signal; 0 only asks whether that would be possible. */
+export extern int kill(int pid, int sig)
+{
+    return (int)sysret(sys2(SYS_KILL, pid, sig));
+}
+
+export extern int setsid(void)
+{
+    return (int)sysret(sys0(SYS_SETSID));
+}

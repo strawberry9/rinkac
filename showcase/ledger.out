@@ -1,0 +1,17 @@
+Ada gets 100.00              done
+Ben gets 7.50                done
+Ada pays Ben 19.99           done
+Ben pays Ada 500.00          refused: not enough money
+Ada pays Ada 1.00            refused: the same account
+Ben pays Ada nothing         refused: no amount
+
+The journal
+  1.     100.00  cash -> Ada
+  2.       7.50  cash -> Ben
+  3.      19.99  Ada -> Ben
+
+The accounts
+  Ada         80.01
+  Ben         27.49
+  total      107.50
+[exit 0]

@@ -1,0 +1,195 @@
+/* std::stdc::math::rounding - to whole numbers, and to one of two numbers */
+import std;
+
+/* From here on every double is a whole number. */
+const double WHOLE = 4503599627370496.0;                   /* 2^52 */
+
+/* a, or -a if x is negative */
+export extern double copysign(double a, double x)
+{
+    Bits b, s;
+
+    b.d = a;
+    s.d = x;
+    b.u = (b.u & ~SIGN_BIT) | (s.u & SIGN_BIT);
+    return b.d;
+}
+
+/* A NaN.  C lets the string choose among them; here there is one. */
+export extern double nan(const char *which)
+{
+    (void)which;
+    return NAN;
+}
+
+/* Toward zero. */
+export extern double trunc(double x)
+{
+    if (!(fabs(x) < WHOLE))
+        return x;
+    return copysign((double)(long)x, x);
+}
+
+/* To the nearest; halves away from zero. */
+export extern double round(double x)
+{
+    double t, a = fabs(x);
+
+    if (!(a < WHOLE))
+        return x;
+    t = (double)(long)a;
+    if (a - t >= 0.5)
+        t += 1;
+    return copysign(t, x);
+}
+
+/* To the nearest; halves to the even one. */
+export extern double rint(double x)
+{
+    volatile double t = fabs(x);
+
+    if (!(t < WHOLE))
+        return x;
+    t += WHOLE;
+    return copysign(t - WHOLE, x);
+}
+
+export extern double nearbyint(double x)
+{
+    return rint(x);
+}
+
+export extern long lround(double x)
+{
+    return (long)round(x);
+}
+
+export extern long lrint(double x)
+{
+    return (long)rint(x);
+}
+
+export extern long llround(double x)
+{
+    return lround(x);
+}
+
+export extern long llrint(double x)
+{
+    return lrint(x);
+}
+
+/* A NaN counts as no number at all here. */
+export extern double fmin(double a, double b)
+{
+    if (a != a)
+        return b;
+    return b < a || (a == b && signbit(b)) ? b : a;
+}
+
+export extern double fmax(double a, double b)
+{
+    if (a != a)
+        return b;
+    return b > a || (a == b && signbit(a)) ? b : a;
+}
+
+/* a - b, but not less than 0 */
+export extern double fdim(double a, double b)
+{
+    double d;
+
+    if (a <= b)
+        return 0;
+    d = a - b;
+    if (d == HUGE_VAL && a != HUGE_VAL && b != -HUGE_VAL)
+        errno = ERANGE;
+    return d;
+}
+
+/* x - n y, where n is the whole number nearest to x / y */
+export extern double remainder(double x, double y)
+{
+    double r, half;
+
+    if (x != x || y != y)
+        return x + y;
+    if (y == 0 || x - x != 0)
+        return __math_invalid(HUGE_VAL);
+    y = fabs(y);
+    if (y - y != 0)
+        return x;
+    r = fabs(x);
+    if (y <= DBL_MAX / 2)
+        r = fmod(r, y + y);
+    /* now 0 <= r < 2 y; take y away once or twice */
+    if (y < 2 * DBL_MIN)
+    {
+        if (r + r > y)
+        {
+            r -= y;
+            if (r + r >= y)
+                r -= y;
+        }
+    }
+    else
+    {
+        half = 0.5 * y;
+        if (r > half)
+        {
+            r -= y;
+            if (r >= half)
+                r -= y;
+        }
+    }
+    return signbit(x) ? -r : r;
+}
+
+/* remainder(x, y); *quo gets the sign of x / y and the last three bits of
+ * the whole number n. */
+export extern double remquo(double x, double y, int *quo)
+{
+    double r, a, b, m;
+    int n;
+
+    *quo = 0;
+    r = remainder(x, y);
+    if (r != r || y - y != 0)
+        return r;
+    a = fabs(x);
+    b = fabs(y);
+    /* the remainder by 8 y has taken a multiple of 8 away */
+    m = b <= DBL_MAX / 8 ? remainder(a, 8 * b) : a;
+    /* in two divisions: m - r can be too large for a double */
+    n = (int)rint(m / b - (signbit(x) ? -r : r) / b) & 7;
+    *quo = signbit(x) != signbit(y) ? -n : n;
+    return r;
+}
+
+/* The next number after x on the way to y */
+export extern double nextafter(double x, double y)
+{
+    Bits b;
+
+    if (x != x || y != y)
+        return x + y;
+    if (x == y)
+        return y;
+    b.d = x;
+    if (x == 0)
+    {
+        b.u = 1;
+        b.d = copysign(b.d, y);
+    }
+    else if ((x < y) == (x > 0))
+    {
+        b.u++;
+    }
+    else
+    {
+        b.u--;
+    }
+    if (b.d - b.d != 0 || fabs(b.d) < DBL_MIN)
+        errno = ERANGE;
+    return b.d;
+}

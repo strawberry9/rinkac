@@ -1,0 +1,417 @@
+/* The space between two tokens on a line.  Nearly always the tokens decide.
+ * Where only the compiler could know, whether `(a) - b` subtracts or converts,
+ * the space stays as it was written. */
+import std;
+import tokens;
+import shape;
+
+/* What a mark is that can stand before an operand and between two. */
+typedef enum { BETWEEN, PREFIX, POINTER, UNKNOWN } Use;
+typedef enum { NO, YES, PERHAPS } Answer;
+
+const Source *source;
+const Token *tokens;
+
+/* Types of std whose names do not end in _t. */
+const char *const std_types[] = { "FILE", "DIR", "jmp_buf" };
+
+/* The names that the file gives to types with typedef, by their tokens.  A
+ * tag is no such name: it stands after its word wherever it is used. */
+int *types;
+int type_count;
+
+bool is_word(const Token *t, const char *word)
+{
+    return (size_t)t->size == strlen(word)
+        && memcmp(t->text, word, t->size) == 0;
+}
+
+bool is_type(int i)
+{
+    const Token *t = &tokens[i];
+
+    if (t->id == TYPE)
+        return true;
+    if (t->kind != WORD)
+        return false;
+    if (t->size > 2 && memcmp(t->text + t->size - 2, "_t", 2) == 0)
+        return true;
+    for (size_t k = 0; k < len(std_types); k++)
+        if (is_word(t, std_types[k]))
+            return true;
+    for (int k = 0; k < type_count; k++)
+        if (tokens[types[k]].size == t->size
+            && memcmp(tokens[types[k]].text, t->text, t->size) == 0)
+            return true;
+    return false;
+}
+
+void add_type(int i)
+{
+    if (tokens[i].id == OTHER && !is_type(i))
+        types[type_count++] = i;
+}
+
+/* Prepare to answer questions about s. */
+export void read_types(const Source *s)
+{
+    source = s;
+    tokens = s->tokens;
+    free(types);
+    types = need(s->count * sizeof types[0]);
+    type_count = 0;
+    for (int i = 0; i < s->count; i++)
+    {
+        int id = tokens[i].id, k;
+
+        if (id != TYPEDEF)
+            continue;
+        /* the last name outside of braces, before a ';' or an array's size */
+        for (k = i; tokens[k].kind != END && tokens[k].id != ';';)
+            k = after(s, tokens[k].id == '{' ? tokens[k].match : k);
+        k = before(s, k);
+        while (tokens[k].id == ']')
+            k = before(s, tokens[k].match);
+        add_type(k);
+    }
+}
+
+Use use_of(int i);
+
+/* Does a type end just before token i?  Only what a type ends with says so:
+ * a name, a word such as `int`, the '*' of a pointer or the '[]' of a
+ * slice. */
+bool follows_type(int i)
+{
+    int k = before(source, i);
+
+    if (k < 0)
+        return false;
+    if (tokens[k].id == TYPE || tokens[k].id == OTHER)
+        return true;
+    if (tokens[k].id == ']')          /* a slice: `char[] name(...)` */
+        return tokens[k].match == before(source, k);
+    return tokens[k].id == '*' && use_of(k) == POINTER;
+}
+
+/* Is i the ')' after the parameters of a function or of its type?  They
+ * follow the name that a type stands before, as in `int f(int a)`, or a
+ * declarator in parentheses of its own, as in `void (*f)(int a)`. */
+bool ends_parameters(int i)
+{
+    int k;
+
+    if (i < 0 || tokens[i].id != ')' || tokens[i].control)
+        return false;
+    k = before(source, tokens[i].match);
+    if (k >= 0 && tokens[k].id == ')')
+    {
+        k = tokens[k].match;
+        return tokens[after(source, k)].id == '*' && follows_type(k);
+    }
+    if (k < 0 || tokens[k].id != OTHER)
+        return false;
+    if (follows_type(k))
+        return true;
+    /* the name of a function that returns a pointer to a function:
+     * `void (*signal(int sig, void (*handler)(int)))(int)` */
+    k = before(source, k);
+    return k > 0 && tokens[k].id == '*' && tokens[before(source, k)].id == '('
+        && follows_type(before(source, k));
+}
+
+/* Is token i among the parameters of a function? */
+bool is_parameter(int i)
+{
+    int open = tokens[i].outer;
+
+    return open >= 0 && tokens[open].id == '('
+        && ends_parameters(tokens[open].match);
+}
+
+/* Does the ')' at i end a conversion? */
+Answer is_cast(int i)
+{
+    int open = tokens[i].match, last = before(source, i);
+    int first = after(source, open), previous = before(source, open);
+
+    if (tokens[i].id != ')' || tokens[i].control || first == i)
+        return NO;
+    if (previous >= 0 && (tokens[previous].id == SIZEOF
+                          || ends_operand(previous)))
+        return NO;
+    if (tokens[first].id == STRUCT || tokens[first].id == UNION
+        || tokens[first].id == ENUM || is_type(first)
+        || tokens[last].id == '*')
+        return YES;
+    while (first < last && tokens[after(source, first)].id == id_of("::"))
+        first = after(source, after(source, first));
+    if (first == last && tokens[first].id == OTHER)
+        return is_type(first) ? YES : PERHAPS;
+    return NO;
+}
+
+/* Is it the ')' of alignas(...)? */
+bool ends_alignas(int i)
+{
+    int k = i >= 0 && tokens[i].id == ')' ? before(source, tokens[i].match)
+        : -1;
+
+    return k >= 0 && tokens[k].id == ALIGNAS;
+}
+
+/* Can an operand end with token i? */
+bool ends_operand(int i)
+{
+    const Token *t = &tokens[i];
+
+    switch (t->id)
+    {
+    case OTHER: case TYPE: case ']': case '}': return true;
+    case ')': return !t->control && is_cast(i) != YES;
+    }
+    if (t->id == id_of("++") || t->id == id_of("--"))
+        return before(source, i) >= 0 && ends_operand(before(source, i));
+    return t->kind == NUMBER || t->kind == TEXT;
+}
+
+/* Does the '}' at i end the declaration of a structure? */
+bool ends_structure(int i)
+{
+    int k = before(source, tokens[i].match);
+
+    if (k >= 0 && tokens[k].id == OTHER)
+        k = before(source, k);
+    return k >= 0 && (tokens[k].id == STRUCT || tokens[k].id == UNION
+                      || tokens[k].id == ENUM);
+}
+
+/* Is the '*' at i, which follows a name, part of a declaration? */
+bool in_declaration(int i)
+{
+    int k = i, opening;
+
+    /* find where the names before it begin */
+    for (;;)
+    {
+        int previous = before(source, k);
+
+        if (k != i && tokens[k].start)
+            return true;
+        if (previous < 0)
+            return true;
+        if (ends_alignas(previous))
+            previous = before(source, tokens[previous].match);
+        else if (tokens[previous].id != OTHER && tokens[previous].id != TYPE
+            && tokens[previous].id != STORAGE
+            && tokens[previous].id != TYPEDEF
+            && tokens[previous].id != id_of("::"))
+        {
+            k = previous;
+            break;
+        }
+        k = previous;
+    }
+    if (tokens[k].id == STRUCT || tokens[k].id == UNION
+        || tokens[k].id == ENUM)
+        return true;                  /* a tag follows it */
+    if (tokens[k].id != '(' && tokens[k].id != ',')
+        return false;
+    opening = tokens[k].id == '(' ? k : tokens[k].outer;
+    if (opening < 0 || tokens[opening].id != '(')
+        return false;
+    return ends_parameters(tokens[opening].match)
+        || (k == opening && tokens[opening].control
+            && tokens[before(source, opening)].id == FOR);
+}
+
+Use use_of(int i)
+{
+    int id = tokens[i].id, previous = before(source, i);
+
+    if (id != '*' && id != '&' && id != '-' && id != '+')
+        return BETWEEN;
+    if (previous < 0 || tokens[i].start)
+        return PREFIX;
+    if (tokens[previous].id == '*' && id == '*')
+    {
+        Use use = use_of(previous);
+
+        return use == BETWEEN ? PREFIX : use;
+    }
+    if (id == '*' && tokens[previous].id == ']'
+        && tokens[previous].match == before(source, previous))
+        return POINTER;               /* a pointer to a slice */
+    if (tokens[previous].id == ')')
+    {
+        if (id == '*' && ends_parameters(previous))
+            return POINTER;
+        switch (is_cast(previous))
+        {
+        case YES: return PREFIX;
+        case PERHAPS: return UNKNOWN;
+        case NO: break;
+        }
+    }
+    if (!ends_operand(previous))
+        return PREFIX;
+    if (id == '*' && tokens[previous].id == '}' && ends_structure(previous))
+        return POINTER;
+    if (id == '*' && tokens[previous].kind == WORD)
+    {
+        int next = tokens[after(source, i)].id;
+
+        if (tokens[previous].id == TYPE || next == ')' || next == ','
+            || next == '[' || next == ';' || next == '{' || next == TYPE
+            || in_declaration(i))
+            return POINTER;
+    }
+    return BETWEEN;
+}
+
+/* Is the sign at i written so that the compiler asks what is meant?  That is
+ * `x =- 1`, which is not `x -= 1`, and `{ 1, 2 -3 }` in a list, where a `,`
+ * may be missing.  The spaces around it stay as they are, so that the layout
+ * still says what the compiler reports. */
+bool is_doubtful_sign(int i)
+{
+    const Token *t = &tokens[i];
+    int previous = before(source, i);
+    bool glued = !tokens[after(source, i)].space;
+
+    if ((t->id != '-' && t->id != '+') || previous < 0)
+        return false;
+    if (tokens[previous].id == '=')
+        return !t->space && !glued;
+    return t->id == '-' && t->space && glued && t->outer >= 0
+        && tokens[t->outer].id == '{' && tokens[t->outer].role == PLAIN
+        && ends_operand(previous);
+}
+
+/* Would the two make other tokens, or a comment, without a space? */
+bool would_join(const Token *a, const Token *b)
+{
+    char last = a->text[a->size - 1], next = b->text[0];
+
+    if (a->id == id_of("..") || b->id == id_of(".."))
+        return false;
+    if ((a->kind == NUMBER && next == '.') || (last == '.' && isdigit(next)))
+        return true;
+    if (isalnum(last) || last == '_')
+        return a->kind != TEXT && (isalnum(next) || next == '_' || next == '"'
+                                   || next == '\'');
+    return a->kind == MARK && b->kind == MARK
+        && ((last == next && strchr("+-&|<>:", last))
+            || (next == '=' && strchr("+-*/%&|^<>=!", last))
+            || (last == '-' && next == '>') || (last == '/' && next == '*'));
+}
+
+/* Is token i the tag of a structure, a union or an enumeration? */
+bool follows_tag(int i)
+{
+    int k = before(source, i);
+
+    return k >= 0 && (tokens[k].id == STRUCT || tokens[k].id == UNION
+                      || tokens[k].id == ENUM);
+}
+
+int space_before_parenthesis(int a, int b)
+{
+    const Token *t = &tokens[a];
+    int next = after(source, b);
+
+    switch (t->id)
+    {
+    case SIZEOF: case ALIGNAS: case ']': return 0;
+    case ')': return t->control;
+    case OTHER:
+        /* `T (*p)[3]` and `T (*f)(int)`, or a call */
+        if (tokens[next].id != '*')
+            return 0;
+        if (is_type(a) || is_parameter(a) || follows_tag(a))
+            return 1;
+        return t->start || ends_alignas(before(source, a)) ? -1 : 0;
+    }
+    return 1;
+}
+
+/* How many spaces belong between the tokens a and b: 0, 1, or -1 for as many
+ * as there were. */
+int rule(int a, int b)
+{
+    const Token *t = &tokens[a], *n = &tokens[b];
+    int scope = id_of("::"), arrow = id_of("->");
+
+    if (t->id == ':' && t->label)
+        return 1;
+    if (t->id == id_of("..") || n->id == id_of(".."))
+        return 0;
+    if (is_doubtful_sign(a) || is_doubtful_sign(b))
+        return -1;
+    if (n->id == ';' || n->id == ',' || n->id == ')' || n->id == ']'
+        || t->id == '(' || t->id == '[' || t->id == '.' || t->id == scope
+        || t->id == arrow || n->id == scope || n->id == arrow)
+        return 0;
+    if (t->id == '{')
+        return n->id != '}';
+    if (t->id == ',' || t->id == ';' || n->id == '}')
+        return 1;
+    if (n->id == '{')
+        return t->id != ')' || is_cast(a) == NO;
+    if (n->id == '.')
+        return !ends_operand(a);
+    if (n->id == ':')
+        return !n->label;
+    if (t->id == ':' || t->id == '?' || n->id == '?')
+        return 1;
+    if (t->id == '!' || t->id == '~')
+        return 0;
+    if (t->id == '%' && tokens[before(source, a)].id != ')'
+        && !ends_operand(before(source, a)))
+        return 0;                     /* a register of asm */
+    if (n->id == id_of("++") || n->id == id_of("--"))
+    {
+        if (ends_operand(a))
+            return 0;
+    }
+    else if ((t->id == id_of("++") || t->id == id_of("--"))
+             && !ends_operand(a))
+    {
+        return 0;
+    }
+    switch (use_of(a))
+    {
+    case PREFIX: case POINTER: return 0;
+    case UNKNOWN: return -1;
+    case BETWEEN: break;
+    }
+    if (ends_alignas(a))
+        return 1;
+    if (n->id == '(')
+        return space_before_parenthesis(a, b);
+    if (n->id == '[')
+        return !(ends_operand(a) || t->id == ')');
+    if (t->id == ')' && !t->control && !ends_parameters(a)
+        && n->kind != MARK)
+        return 0;
+    if (t->id == ')' && is_cast(a) != NO)
+    {
+        if (n->id == '!' || n->id == '~' || use_of(b) == PREFIX)
+            return 0;
+        if (use_of(b) == UNKNOWN)
+            return -1;
+    }
+    return 1;
+}
+
+/* Is there a space between the tokens a and b, which are neighbours? */
+export bool has_space(int a, int b)
+{
+    int spaces = -1;
+
+    if (tokens[a].kind != COMMENT && tokens[b].kind != COMMENT)
+        spaces = rule(a, b);
+    if (spaces < 0)
+        spaces = tokens[b].space;
+    return spaces || would_join(&tokens[a], &tokens[b]);
+}

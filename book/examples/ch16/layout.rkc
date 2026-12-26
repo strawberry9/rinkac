@@ -1,0 +1,40 @@
+// Where the members of a structure are.
+import std;
+
+typedef struct
+{
+    char kind;
+    double value;
+    char flag;
+} Loose;
+
+typedef struct
+{
+    double value;
+    char kind;
+    char flag;
+} Tidy;
+
+typedef packed struct
+{
+    char kind;
+    double value;
+    char flag;
+} Packed;
+
+int main(void)
+{
+    unsigned number = 0x11223344;
+    const char *bytes = (const char *)&number;
+
+    printf("Loose:  %2v bytes, value at %v, flag at %v\n", sizeof(Loose), offsetof(Loose, value),
+           offsetof(Loose, flag));
+    printf("Tidy:   %2v bytes, value at %v, flag at %v\n", sizeof(Tidy), offsetof(Tidy, value),
+           offsetof(Tidy, flag));
+    printf("Packed: %2v bytes, value at %v, flag at %v\n", sizeof(Packed), offsetof(Packed, value),
+           offsetof(Packed, flag));
+    printf("a double is aligned to %v, an int to %v, a Packed to %v\n", alignof(double), alignof(int),
+           alignof(Packed));
+    printf("%x lies in memory as %x %x %x %x\n", number, bytes[0], bytes[1], bytes[2], bytes[3]);
+    return 0;
+}

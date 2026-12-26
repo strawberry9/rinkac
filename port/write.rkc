@@ -1,0 +1,1094 @@
+/* The program as RinkaC. */
+import std;
+import names;
+import source;
+import macros;
+import declare;
+import program;
+
+/* Where tokens are written, and what has to be written before. */
+typedef struct
+{
+    Text *out;
+    Text *before;                     /* what goes in front of the item */
+    const char *function;               /* that it is in, or NULL */
+    bool is_member;                   /* it is in a structure */
+    bool is_exported;                 /* a constant in it is exported */
+} Place;
+
+const Module *current;                /* what is written, or NULL */
+const Unit *unit;                     /* the part of it */
+bool after_function;                  /* the item before was one */
+bool skip_line;                       /* what follows on the line goes too */
+
+const char *text_of(Format f, ...)
+{
+    Text text = { NULL };
+    va_list ap;
+    const char *result;
+
+    va_start(ap, f);
+    text_vprintf(&text, f, ap);
+    va_end(ap);
+    result = copy(text_slice(&text));
+    text_free(&text);
+    return result;
+}
+
+/* ---- names and literals ---- */
+
+const char *name_here(int i)
+{
+    const char *name = t[i].text;
+    bool is_member = i && (at(i - 1, ".") || at(i - 1, "->")
+                           || is_in_offsetof(i));
+
+    if (is_asm(&t[i]) && at(i + 1, "("))
+        return "asm";
+    if (!is_member && current && is_ambiguous(current, name)
+        && meaning(current, unit, name))
+        return text_of("%s::%s", meaning(current, unit, name)->home->name,
+                       plain(name, false));
+    return plain(name, is_member);
+}
+
+/* Is it the member in offsetof(TYPE, MEMBER)? */
+bool is_in_offsetof(int i)
+{
+    if (!at(i - 1, ","))
+        return false;
+    for (int k = i - 2; k > 0 && k > i - 6; k--)
+        if (at(k, "("))
+            return at(k - 1, "offsetof") || at(k - 1, "__builtin_offsetof");
+    return false;
+}
+
+const char *plain(const char *name, bool is_member)
+{
+    if (!is_member && map_find(&known_types, string_slice(name)))
+        return name;
+    if (!is_member && text_in(&link_names, name))
+        return text_in(&link_names, name);
+    if (is_reserved(name))
+        return joined(name, "_");
+    if (is_member || is_c_word(name))
+        return name;
+    if (is_operation(name) && (defined(name)
+                               || map_find(&typedefs, string_slice(name))))
+        return joined(name, "_");
+    if (map_find(&typedefs, string_slice(name)))
+        return name;
+    if (basic_type(name) && !defined(name))
+        return basic_type(name);
+    if (std_constant(name) && !defined(name))
+        return std_constant(name);
+    if (strncmp(name, "__NR_", 5) == 0 && !defined(name))
+        return joined("SYS_", name + 5);
+    return other_word(name) ? other_word(name) : name;
+}
+
+/* An octal number says that it is one, and a long double is a double. */
+const char *number(const char *s)
+{
+    size_t n = strlen(s);
+    bool hex = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    bool real = strchr(s, '.') || (!hex && strpbrk(s, "eE"))
+        || (hex && strpbrk(s, "pP"));
+
+    if (real)
+        return toupper(s[n - 1]) == 'L' ? copy(s[0..n - 1]) : s;
+    if (s[0] != '0' || !isdigit(s[1]))
+        return s;
+    while (s[0] == '0' && isdigit(s[1]))
+        s++;
+    return joined("0o", s);
+}
+
+/* A format with the length of a double where it has that of a long double:
+ * printf does not need it, and scanf does. */
+const char *format(const char *s)
+{
+    char *text = arena_strdup(&memory, s);
+
+    for (char *p = strchr(text, '%'); p; p = strchr(p, '%'))
+    {
+        p += 1 + strspn(p + 1, "-+ #0123456789.*");
+        if (*p == 'L')
+            *p = 'l';
+        if (*p)
+            p++;
+    }
+    return text;
+}
+
+bool ends_in_number(const char *s)
+{
+    const char *p = strrchr(s, '\\');
+
+    return p && (p[1] == 'x' || isdigit(p[1])) && strlen(p) < 6;
+}
+
+/* ---- types ---- */
+
+const char *range(int from, int to, const Place *p)
+{
+    Text text = { NULL };
+    Place place = *p;
+    const char *result, *start;
+
+    place.out = &text;
+    place.is_member = false;
+    scan(from, to, &place, false);
+    if (!text.size)
+        return "";
+    start = text.bytes;
+    while (isspace(*start))
+        start++;
+    result = copy(string_slice(start));
+    text_free(&text);
+    return result;
+}
+
+const char *qualifiers(bool is_const, bool is_volatile)
+{
+    return is_const ? (is_volatile ? "const volatile " : "const ")
+        : is_volatile ? "volatile " : "";
+}
+
+/* The type before the declarators.  A structure in braces is written as it
+ * is. */
+const char *base(const Specs *s, const Place *p)
+{
+    const char *quals = qualifiers(s->is_const, s->is_volatile);
+    const char *type;
+    Text text = { NULL };
+    Place place = *p;
+    const char *word;
+
+    if (s->record < 0)
+        return joined(quals, !s->type ? "int" : s->is_basic ? s->type
+                      : plain(s->type, false));
+    if (s->body < 0 && !s->tag)
+        give_up(t[s->record].file, t[s->record].line,
+                "this has neither a name nor members");
+    word = t[s->record].text;
+    text_printf(&text, "%s%s%s%s%s", quals,
+                s->given.packed && s->body >= 0 ? "packed " : "", word,
+                s->tag ? " " : "", s->tag ? tag_name(s->tag) : "");
+    place.out = &text;
+    place.is_member = strcmp(word, "enum") != 0;
+    if (s->body >= 0 && place.is_member && at(s->body + 1, "}"))
+    {
+        const char *what = "a structure without members has one here, so its "
+            "size is 1 and not 0";
+
+        report(t[s->body].file->path, t[s->body].line, string_slice(what),
+               what);
+        text_puts(&text, " { char nothing; }");
+    }
+    else if (s->body >= 0)
+        scan(s->body, close(s->body), &place, place.is_member);
+    type = copy(text_slice(&text));
+    text_free(&text);
+    return type;
+}
+
+/* How many elements the vector has that gcc's vector_size makes of what s
+ * and d declare, as text; NULL if it makes none. */
+const char *elements(const Specs *s, const Declarator *d, const Place *p)
+{
+    int from = d->given.vector ? d->given.vector : s->given.vector;
+    const char *type = !s->type ? "int" : s->is_basic ? s->type
+        : plain(s->type, false);
+    int size = strstr(type, "char") ? 1 : strstr(type, "short") ? 2
+        : strstr(type, "long") || strstr(type, "double") ? 8 : 4;
+    bool is_one = from && close(from) == from + 3;
+
+    if (!from)
+        return NULL;
+    if (s->is_basic && is_one && strcmp(t[from + 1].text, "16") == 0)
+        return text_of("%v", 16 / size);
+    return text_of("%s%s%s / sizeof(%s)", is_one ? "" : "(",
+                   range(from + 1, close(from) - 1, p), is_one ? "" : ")",
+                   type);
+}
+
+/* The type as that of a vector's elements: the word comes after `const`. */
+const char *vector_of(const char *type)
+{
+    size_t n = 0;
+
+    while (slice_starts(string_slice(&type[n]), "const ")
+           || slice_starts(string_slice(&type[n]), "volatile "))
+        n += strchr(&type[n], ' ') - &type[n] + 1;
+    return text_of("%vvector %s", type[0..n], &type[n]);
+}
+
+/* A type with the name that it is the type of, which can be "".  If `list`
+ * is not NULL, it is what stands in the parentheses of all[0].  `vector` is
+ * what `elements` gives: the [n] of a vector stands last, where the type of
+ * its elements is. */
+const char *declare(const Part *all, int count, const char *name,
+                    const char *type, const Place *p, const char *list,
+                    const char *vector)
+{
+    const char *text = name;
+    bool star = false;
+
+    for (int i = 0; i < count; i++)
+    {
+        const Part *part = &all[i];
+        int from = part->from;
+
+        if (part->kind == '*')
+            text = text_of("*%s%s%s%s", part->is_const ? "const " : "",
+                           part->is_volatile ? "volatile " : "",
+                           part->is_restrict ? "restrict " : "", text);
+        else if (part->kind == '[')
+        {
+            /* C99's `int a[static 2]` for a parameter */
+            while (from < part->to && (at(from, "static") || is_qualifier(from)))
+                from++;
+            text = text_of("%s%s%s[%s]", star ? "(" : "", text,
+                           star ? ")" : "", range(from, part->to, p));
+        }
+        else
+            text = text_of("%s%s%s(%s)", star ? "(" : "", text,
+                           star ? ")" : "", i == 0 && list ? list
+                           : parameters(part, false, -1, p));
+        star = part->kind == '*';
+    }
+    if (vector)
+    {
+        text = text_of("%s%s%s[%s]", star ? "(" : "", text, star ? ")" : "",
+                       vector);
+        type = *type ? vector_of(type) : type;
+    }
+    text = slice_trim(string_slice(text)).len < strlen(text)
+        ? copy(slice_trim(string_slice(text))) : text;
+    return *text ? text_of("%s %s", type, text) : type;
+}
+
+/* The parameters of a function; number `format` is a format.  Those of a
+ * function that is `defined` here have the names that its body uses. */
+const char *parameters(const Part *list, bool defined, int format,
+                       const Place *p)
+{
+    Text text = { NULL };
+    const char *result;
+    int which = 0;
+
+    for (int i = list->from; i < list->to; i++)
+    {
+        int end = i;
+        const char *one;
+
+        while (end < list->to && !at(end, ","))
+            end = at(end, "(") || at(end, "[") || at(end, "{") ? close(end)
+                : end + 1;
+        if (at(i, "...") || (at(i, "void") && end == i + 1))
+            one = t[i].text;
+        else
+        {
+            Specs s = read_specs(i, true);
+            Declarator d = read_declarator(s.end);
+            const char *name = d.name < 0 ? ""
+                : defined ? name_here(d.name) : plain(t[d.name].text, true);
+
+            one = which == format && *name ? text_of("Format %s", name)
+                : declare(d.parts, d.count, name, base(&s, p), p, NULL,
+                          elements(&s, &d, p));
+        }
+        text_printf(&text, "%s%s", which ? ", " : "", one);
+        which++;
+        i = end;
+    }
+    result = text.size ? copy(text_slice(&text)) : "";
+    text_free(&text);
+    return result;
+}
+
+/* ---- declarations ---- */
+
+void write_constant(Text *out, int i, bool is_exported)
+{
+    const Macro *m = t[i].macro;
+    const Token *all = t;
+    bool is_text = strcmp(m->type, "text") == 0;
+    Text value = { NULL };
+    Place place = { &value, &value };
+
+    t = m->value;
+    scan(0, m->value_size, &place, false);
+    t = all;
+    text_printf(out, "%sconst %s %s%s = %v;", is_exported ? "export " : "",
+                is_text ? "char" : map_find(&typedefs, string_slice(m->type))
+                ? plain(m->type, false) : m->type, plain(m->name, false),
+                is_text ? "[]" : "", slice_trim(text_slice(&value)));
+    text_puts(out, t[i].behind);
+    text_free(&value);
+}
+
+/* All declarators after the specs, with the values and widths of bits that
+ * follow them.  Returns the index of the `;`. */
+int write_declarators(const Specs *s, int k, const char *words,
+                      const char *type, const Place *p)
+{
+    bool first = true, apart = false;
+
+    for (;; k++)
+    {
+        Declarator d = read_declarator(k);
+        const char *name = d.name < 0 ? ""
+            : p->is_member ? plain(t[d.name].text, true) : name_here(d.name);
+        int end = end_of_part(d.end);
+        const char *vector = elements(s, &d, p);
+        const char *text = declare(d.parts, d.count, name, "", p, NULL,
+                                   vector);
+        /* one that is aligned by itself is declared by itself, and so is
+         * one that is a vector by itself */
+        int aligned = d.given.aligned ? d.given.aligned : s->given.aligned;
+        bool alone = d.given.aligned != 0 || d.given.vector != 0;
+
+        if (!first)
+            text_puts(p->out, alone || apart ? "; " : ",");
+        if (first || alone || apart)
+        {
+            text_puts(p->out, words);
+            if (aligned)
+                text_printf(p->out, "alignas(%s) ",
+                            range(aligned + 1, close(aligned) - 1, p));
+            text_printf(p->out, "%s%s", vector ? vector_of(type) : type,
+                        text);
+        }
+        else
+            text_printf(p->out, "%s%s", strchr(t[k].space, '\n') ? t[k].space
+                        : " ", *text ? text + 1 : "");
+        if (end == d.end && keeps_names && !p->function && !p->is_member
+                 && !s->is_typedef && !s->is_extern && !s->is_static)
+            text_puts(p->out, " = { 0 }");     /* it is defined here */
+        else
+            scan(d.end, end, p, false);
+        first = false;
+        apart = alone;
+        k = end;
+        if (!at(k, ","))
+            return k;
+    }
+}
+
+/* The declaration in a function or structure that begins at i.  Returns the
+ * index after its `;`, or i if it is none. */
+int write_declaration(int i, const Place *p)
+{
+    Specs s = read_specs(i, false);
+    const char *words = "", *type;
+    Declarator d;
+    int end = s.end;
+
+    if (!s.found)
+        return i;
+    if (!at(s.end, ";"))
+    {
+        d = read_declarator(s.end);
+        if (!at(d.end, ";") && !at(d.end, ",") && !at(d.end, "=")
+            && !at(d.end, ":"))
+            return i;
+        if (d.name < 0 && !at(d.end, ":"))
+            return i;
+        for (end = d.end; t[end].kind != END && !at(end, ";");)
+            end = at(end, "(") || at(end, "[") || at(end, "{") ? close(end)
+                : end + 1;
+        if (!p->is_member && !s.is_typedef
+            && (s.is_extern || is_function(&d)))
+            return end + 1;           /* known without it */
+    }
+    if (s.is_static && p->function)
+        words = "static ";
+    if (s.is_typedef)
+        words = "typedef ";
+    if (s.is_thread)
+        words = joined(words, "thread_local ");
+    type = base(&s, p);
+    if (at(s.end, ";"))
+    {
+        text_printf(p->out, "%s%s;", words, type);
+        return s.end + 1;
+    }
+    end = write_declarators(&s, s.end, words, type, p);
+    text_puts(p->out, ";");
+    for (int k = s.end; p->function && k <= end; k++)
+    {
+        const char *clean;
+
+        d = read_declarator(k);
+        clean = s.given.cleanup ? s.given.cleanup : d.given.cleanup;
+        if (clean && d.name >= 0)
+            text_printf(p->out, "\ndefer %s(&%s);", plain(clean, false),
+                        name_here(d.name));
+        k = end_of_part(d.end);
+    }
+    return end + 1;
+}
+
+/* ---- tokens ---- */
+
+typedef struct
+{
+    int format, argument;
+} Open;
+
+bool is_asm(const Token *x)
+{
+    return is(x, "__asm__") || is(x, "asm") || is(x, "__asm");
+}
+
+/* Is the '{' at i that of a value, behind its type in parentheses? */
+bool is_type_before(int i)
+{
+    int level = 0;
+
+    if (!i || !at(i - 1, ")"))
+        return false;
+    for (i--; i > 0; i--)
+    {
+        level += at(i, ")") - at(i, "(");
+        if (level == 0)
+            return t[i - 1].kind != NAME && starts(i + 1);
+    }
+    return false;
+}
+
+/* Write the tokens from `from` to `to`, and rewrite what declares something
+ * or names a type.  `inside` says that a declaration can begin behind the
+ * first brace. */
+void scan(int from, int to, const Place *p, bool inside)
+{
+    Open calls[200];
+    int call_count = 0, empty_body = -1;
+    int does[100], do_count = 0, braces = 0, round = 0;
+
+    for (int i = from; i < to;)
+    {
+        const Token *x = &t[i];
+        const Token *before = i > from ? &t[i - 1] : NULL;
+        bool start = inside && before
+            && (is(before, ";") || is(before, "{") || is(before, "}")
+                || before->kind == DEFINE
+                || (is(before, "(") && i > 1 && at(i - 2, "for")));
+        const char *text;
+        int end;
+
+        /* `x = x;` does nothing, and is an error here */
+        if (x->kind == NAME && inside && before && at(i + 1, "=")
+            && at(i + 3, ";") && is(&t[i + 2], x->text)
+            && (is(before, ";") || is(before, "{") || is(before, "}")))
+        {
+            text_puts(p->out, without_comment(t[i].space));
+            i += 4;
+            continue;
+        }
+        if (x->kind == DEFINE)
+        {
+            const char *space = x->space;
+
+            if (constant(x->macro))
+            {
+                text_puts(p->before, without_comment(space)
+                          + strspn(without_comment(space), " \t\n"));
+                write_constant(p->before, i, p->is_exported);
+                text_puts(p->before, "\n");
+            }
+            i++;
+            continue;
+        }
+        if (start && starts(i))
+        {
+            size_t size = p->out->size;
+
+            text_puts(p->out, t[i].space);
+            end = write_declaration(i, p);
+            if (end != i)
+            {
+                i = end;
+                continue;
+            }
+            text_cut(p->out, size);
+        }
+        if (is(x, "register") || is(x, "auto") || is(x, "__extension__"))
+        {
+            text_puts(p->out, x->space);
+            i++;
+            if (i < to && !strchr(t[i].space, '\n') && t[i].kind == NAME)
+            {
+                /* its space is not needed twice */
+            }
+            continue;
+        }
+        if (before && is_asm(before)
+            && (is(x, "volatile") || is(x, "__volatile__")))
+        {
+            i++;                      /* it always is */
+            continue;
+        }
+        if (is(x, "__attribute__"))
+        {
+            i = close(i + 1);
+            continue;
+        }
+        /* each statement of a macro gets a line */
+        if (x->from_macro && inside && before && !round
+            && (is(before, ";") || is(before, "{") || is(before, "}"))
+            && !is(x, "}") && !is(x, ";") && !is(x, "while")
+            && !strchr(x->space, '\n'))
+            text_puts(p->out, "\n");
+        if (i != empty_body || strchr(x->space, '/'))
+            text_puts(p->out, t[i].space);
+        round += is(x, "(") - is(x, ")");
+        if (is_record(i) && t[i + 1].kind == NAME && !at(i + 2, "{"))
+        {
+            text_printf(p->out, "%s %s", x->text, tag_name(t[i + 1].text));
+            i += 2;
+            continue;
+        }
+        if (is_basic(x))
+        {
+            int consts = 0, volatiles = 0;
+
+            text_puts(p->out, read_basic(t, &i, &consts, &volatiles));
+            if (consts)
+                text_puts(p->out, " const");
+            continue;
+        }
+        if (is(x, "for") || is(x, "while"))
+        {
+            bool ends_do = is(x, "while") && do_count
+                && does[do_count - 1] == braces && before
+                && (is(before, "}") || is(before, ";"));
+
+            if (ends_do)
+                do_count--;
+            else if (at(i + 1, "(") && at(close(i + 1), ";"))
+                empty_body = close(i + 1);
+        }
+        if (is(x, "do") && do_count < len(does))
+            does[do_count++] = braces;
+        braces += is(x, "{") - is(x, "}");
+        if (i == empty_body)
+        {
+            text_puts(p->out, " {}");
+            i++;
+            continue;
+        }
+        if (is(x, "(") || is(x, "[") || is(x, "{"))
+        {
+            if (call_count < len(calls))
+                calls[call_count++] = (Open){
+                    is(x, "(") && before && before->kind == NAME
+                    ? is_format(before->text) : -1, 0
+                };
+        }
+        else if ((is(x, ")") || is(x, "]") || is(x, "}")) && call_count)
+            call_count--;
+        else if (is(x, ",") && call_count)
+            calls[call_count - 1].argument++;
+        switch (x->kind)
+        {
+        case NAME: text = name_here(i); break;
+        case NUMBER: text = number(x->text); break;
+        case STRING:
+            text = x->text;
+            /* "%" "d" is what a macro of <inttypes.h> leaves */
+            while (i + 1 < to && t[i + 1].kind == STRING
+                   && !strchr(t[i + 1].space, '\n')
+                   && !strchr(t[i + 1].space, '/') && !ends_in_number(text)
+                   && t[i + 1].text[0] == '"')
+            {
+                i++;
+                text = joined(copy(text[0..strlen(text) - 1]), t[i].text + 1);
+            }
+            if (call_count && calls[call_count - 1].format >= 0
+                && calls[call_count - 1].format
+                == calls[call_count - 1].argument)
+                text = format(text);
+            break;
+        default: text = x->text;
+        }
+        text_puts(p->out, text);
+        i++;
+        /* gcc's `= {}` */
+        if (is(x, "{") && i < to && at(i, "}") && before
+            && (is(before, "=") || is(before, ",") || is(before, "{")
+                || is_type_before(i - 1)))
+            text_puts(p->out, " 0 ");
+    }
+}
+
+/* ---- items ---- */
+
+/* Break the head of a function that is too long for a line behind the commas
+ * of its parameters, which begin behind head[open]. */
+void write_head(Text *out, const char *head, size_t open)
+{
+    int indent = (int)open + 1, column = 0, level = 0;
+    size_t last = 0;                   /* where the line can end */
+
+    if (strlen(head) <= 79)
+    {
+        text_puts(out, head);
+        return;
+    }
+    for (size_t i = 0, start = 0; head[i]; i++)
+    {
+        if (i >= open)
+            level += (head[i] == '(') - (head[i] == ')');
+        column++;
+        if (column > 79 && last > start)
+        {
+            text_printf(out, "%v\n%*s", head[start..last], indent, "");
+            start = last;
+            while (head[start] == ' ')
+                start++;
+            column = indent + (int)(i - start) + 1;
+        }
+        if (head[i] == ',' && level == 1)
+            last = i + 1;
+        if (!head[i + 1])
+            text_puts(out, head + start);
+    }
+}
+
+/* The types of parameters that stand between the ')' and the '{'. */
+const char *old_parameters(const Part *list, int from, int to,
+                           const Place *p)
+{
+    Text text = { NULL };
+    const char *result;
+
+    for (int i = list->from; i < list->to; i++)
+    {
+        const char *one = NULL;
+
+        if (at(i, ","))
+            continue;
+        for (int k = from; k < to; k++)
+        {
+            Specs s = read_specs(k, true);
+
+            for (k = s.end; k < to; k++)
+            {
+                Declarator d = read_declarator(k);
+
+                if (d.name >= 0 && is(&t[d.name], t[i].text))
+                {
+                    one = declare(d.parts, d.count, name_here(d.name),
+                                  base(&s, p), p, NULL,
+                                  elements(&s, &d, p));
+                }
+                k = d.end;
+                if (!at(k, ","))
+                    break;
+            }
+        }
+        text_printf(&text, "%s%s", i > list->from ? ", " : "",
+                    one ? one : text_of("int %s", name_here(i)));
+    }
+    result = text.size ? copy(text_slice(&text)) : "";
+    text_free(&text);
+    return result;
+}
+
+/* Does the body return a value anywhere? */
+bool has_result(int body)
+{
+    for (int i = body, end = close(body); i < end; i++)
+        if (at(i, "return") && !at(i + 1, ";"))
+            return true;
+    return false;
+}
+
+/* The words of a function that a declaration of it can have as well. */
+const char *words_of(const char *name, const Specs *s, const Declarator *d)
+{
+    const Given *g = map_find(&function_words, string_slice(name));
+
+    return text_of("%s%s", s->given.never_returns || d->given.never_returns
+                   || (g && g->never_returns) ? "noreturn " : "",
+                   s->given.is_needed || d->given.is_needed
+                   || (g && g->is_needed) ? "nodiscard " : "");
+}
+
+void write_function(int i, int body, int end, Text *out, const Module *m)
+{
+    Specs s = read_specs(i, true);
+    Declarator d = read_declarator(s.end);
+    Text code = { NULL }, before = { NULL };
+    const char *name = d.name >= 0 ? t[d.name].text : "";
+    const Symbol *symbol = symbol_in(m, name);
+    Place place = { &code, &before, plain(name, false), false, false };
+    const char *list, *head, *space = t[i].space, *said;
+    bool is_main = strcmp(name, "main") == 0;
+    bool is_exported = symbol && symbol->is_exported;
+
+    list = body > d.end ? old_parameters(&d.parts[0], d.end, body, &place)
+        : parameters(&d.parts[0], true, is_format(name), &place);
+    head = text_of("%s%s%s%s%s", is_exported ? "export " : "",
+                   keeps_names && symbol && !symbol->is_static && !is_main
+                   ? "extern " : "", s.is_static && !is_exported ? "static "
+                   : "", words_of(name, &s, &d),
+                   declare(d.parts, d.count, place.function,
+                           !s.found && !is_main && !has_result(body) ? "void"
+                           : base(&s, &place), &place, list,
+                           elements(&s, &d, &place)));
+    write_head(&code, head,
+               (size_t)(strstr(head, joined(place.function, "(")) - head)
+               + strlen(place.function));
+    scan(body, end - 1, &place, true);
+    text_puts(&code, t[end - 1].space);
+    text_puts(&code, "}");
+    /* first what was in the function, but is not of it */
+    if (before.size)
+        text_printf(out, "\n\n%s", before.bytes);
+    said = text_in(&comments, name);
+    if (after_function && !strstr(space, "\n\n") && !before.size)
+        text_puts(out, "\n");
+    text_puts(out, space);
+    if (said && strlen(without_comment(space)) == strlen(space)
+        && !strchr(t[body].space, '/'))
+        text_puts(out, said);
+    text_puts(out, code.bytes);
+    text_free(&code);
+    text_free(&before);
+}
+
+/* An item that is no function. */
+void write_item(int i, int end, Text *out, const Module *m, bool is_header)
+{
+    Specs s = read_specs(i, true);
+    Declarator d = read_declarator(s.end);
+    Text code = { NULL }, before = { NULL };
+    Place place = { &code, &before, NULL, false, is_header };
+    const char *words = "";
+    const Symbol *symbol;
+    bool is_exported = is_header, none = at(s.end, ";");
+    bool is_used;                     /* its tag, by other modules */
+    int k = s.end;
+
+    symbol = s.record >= 0 && s.tag ? symbol_in(m, tag_key(s.tag)) : NULL;
+    is_used = symbol && symbol->is_exported;
+    skip_line = false;
+    /* each type and definition once, and of several that with the value */
+    for (int n = k; !none; n++)
+    {
+        Declarator o = read_declarator(n);
+        bool again;
+
+        symbol = o.name >= 0 ? symbol_in(m, t[o.name].text) : NULL;
+        if (symbol && symbol->is_exported)
+            is_exported = true;
+        again = symbol && (s.is_typedef ? symbol->unit != unit
+                           || symbol->at != o.name
+                           : symbol->is_defined && symbol->at != o.name);
+        if (again && n == k && at(o.end, ";") && s.body < 0)
+        {
+            text_puts(out, t[i].space);
+            skip_line = true;
+            return;
+        }
+        n = end_of_part(o.end);
+        if (!at(n, ","))
+            break;
+    }
+    /* the members of a structure of a C file are known in that file only */
+    if (is_used && !is_exported && s.body >= 0)
+        text_printf(&before, "export %s %s;\n", t[s.record].text,
+                    tag_name(s.tag));
+    else
+        is_exported |= is_used;
+    if (s.is_typedef && d.name >= 0)
+    {
+        const char *name = t[d.name].text;
+
+        /* what RinkaC has by itself */
+        if (strcmp(name, "bool") == 0
+            || map_find(&known_types, string_slice(name)))
+        {
+            text_puts(out, is_top(unit, i) ? t[i].space
+                      : without_comment(t[i].space));
+            skip_line = true;
+            return;
+        }
+        /* a tag has to be declared */
+        if (s.tag && s.body < 0 && !map_find(&declared, string_slice(s.tag))
+            && !is_std_structure(s.tag))
+            text_printf(&before, "%s%s %s;\n", is_exported ? "export " : "",
+                        t[s.record].text, tag_name(s.tag));
+        words = "typedef ";
+    }
+    else if (!none)
+    {
+        if ((s.is_extern && !at(d.end, "="))
+            || (keeps_names && !s.is_static && !is_function(&d)))
+            words = "extern ";
+        else if (s.is_static && !is_exported)
+            words = "static ";
+    }
+    if (none && s.record >= 0 && s.body < 0)
+    {
+        if (map_find(&declared, string_slice(s.tag ? s.tag : "")))
+        {
+            text_puts(out, is_top(unit, i) ? t[i].space
+                          : without_comment(t[i].space));
+            skip_line = true;
+            return;
+        }
+        text_printf(out, "%s%s%s %s;", t[i].space,
+                    is_exported ? "export " : "", t[s.record].text,
+                    tag_name(s.tag ? s.tag : ""));
+        return;
+    }
+    if (is_exported)
+        words = joined("export ", words);
+    if (s.is_thread)
+        words = joined(words, "thread_local ");
+    if (is_function(&d) && !s.is_typedef)
+    {
+        for (;; k++)
+        {
+            d = read_declarator(k);
+            if (!is_function(&d) || d.name < 0)
+                give_up(t[k].file, t[k].line, "this is no declaration of C");
+            text_printf(&code, "%sextern %s%s;", is_exported ? "export " : "",
+                        words_of(t[d.name].text, &s, &d),
+                        declare(d.parts, d.count,
+                                plain(t[d.name].text, false),
+                                base(&s, &place), &place, NULL,
+                                elements(&s, &d, &place)));
+            k = end_of_part(d.end);
+            if (!at(k, ","))
+                break;
+            text_puts(&code, "\n");
+        }
+    }
+    else if (none)
+        text_printf(&code, "%s%s;", words, base(&s, &place));
+    else
+    {
+        write_declarators(&s, k, words, base(&s, &place), &place);
+        text_puts(&code, ";");
+    }
+    (void)end;
+    text_printf(out, "%s%v%v", t[i].space, text_slice(&before),
+                text_slice(&code));
+    text_free(&code);
+    text_free(&before);
+}
+
+/* The rest of the line belongs to something that is gone. */
+const char *space_of(int i)
+{
+    const char *space = t[i].space;
+
+    return skip_line ? space + end_of_line(space) : space;
+}
+
+void write_unit(const Module *m, const Unit *u, Text *out)
+{
+    int i = 0, body;
+    bool is_header = u->file->is_header && !is_single;
+
+    select(u);
+    after_function = false;
+    current = is_single ? NULL : m;
+    unit = u;
+    skip_line = false;
+    while (t[i].kind != END)
+    {
+        int end;
+        const char *whole = t[i].space;
+
+        u->tokens[i].space = space_of(i);
+        skip_line = false;
+        if (t[i].kind == DEFINE)
+        {
+            const Symbol *symbol = symbol_in(m, t[i].text);
+
+            if (constant(t[i].macro))
+            {
+                text_puts(out, t[i].space);
+                write_constant(out, i, symbol && symbol->is_exported);
+            }
+            else
+                text_puts(out, is_top(unit, i) ? t[i].space
+                          : without_comment(t[i].space));
+            i++;
+            continue;
+        }
+        if (at(i, ";") || at(i, "}"))
+        {
+            i++;
+            continue;
+        }
+        if (is_linkage(i))
+        {
+            i += 3;
+            continue;
+        }
+        if (is_asm(&t[i]) && at(i + 1, "("))
+        {
+            const char *what = "asm outside of functions is left out: it "
+                "belongs in a file of its own, which ends in .s";
+
+            report(t[i].file->path, t[i].line, string_slice(what), what);
+            i = close(i + 1);
+            continue;
+        }
+        end = end_of_item(i, &body);
+        if (is_assertion(i))
+        {
+            Place place = { out, out, NULL, false, false };
+
+            scan(i, end, &place, false);
+            i = end;
+            continue;
+        }
+        if (is_dropped(m, i, body))
+        {
+            const char *rest = without_comment(t[i].space);
+
+            if (strlen(rest) == strlen(t[i].space))
+                rest = "\n";
+            text_puts(out, is_top(unit, i) ? t[i].space : rest);
+            skip_line = true;
+        }
+        else if (body >= 0)
+            write_function(i, body, end, out, m);
+        else
+            write_item(i, end, out, m, is_header);
+        after_function = body >= 0;
+        u->tokens[i].space = whole;
+        i = end;
+    }
+    text_puts(out, space_of(i));
+}
+
+/* Take the comment at the beginning of the file off the first token that is
+ * left of it. */
+const char *file_comment(const Unit *u)
+{
+    const char *space = u->file->tokens[0].space;
+    const char *first = u->tokens[0].space;
+    size_t n = strlen(space);
+
+    if (!strchr(space, '/') || strncmp(space, first, n) != 0
+        || (!is(&u->file->tokens[0], "#") && !strstr(space, "\n\n")))
+        return "";
+    if (!is(&u->file->tokens[0], "#"))
+        n = (size_t)(strstr(space, "\n\n") - space);
+    u->tokens[0].space = first + n;
+    return copy(space[0..n]);
+}
+
+void write_names(Text *out)
+{
+    for (const Module *m = modules; m; m = m->next)
+        if (!m->is_root)
+            text_printf(out, "module %s \"%s.rkc\";\n", m->name, m->path);
+}
+
+/* A program that has all modules, for what has no main. */
+export void write_users(Text *out)
+{
+    write_names(out);
+    text_puts(out, "\nint main(void)\n{\n    return 0;\n}\n");
+}
+
+void write_start(Text *out, const Module *of)
+{
+    const Symbol *symbol = symbol_in(of, "main");
+    Declarator d;
+
+    select(symbol->unit);
+    d = read_declarator(symbol->at);
+    text_printf(out, "int main(int argc, char **argv)\n{\n"
+                "    return %s::main(%s);\n}\n", of->name,
+                parameter_count(&d.parts[0]) ? "argc, argv" : "");
+}
+
+int parameter_count(const Part *list)
+{
+    int n = list->to > list->from && !at(list->to - 1, "void");
+
+    for (int i = list->from; i < list->to; i++)
+        n += at(i, ",");
+    return n;
+}
+
+bool uses(const Unit *u, const char *name)
+{
+    for (const Token *x = u->tokens; x->kind != END; x++)
+        if (is(x, name))
+            return true;
+    return false;
+}
+
+/* The types of <xmmintrin.h> and <emmintrin.h> that the module names: they
+ * are vectors here. */
+void write_vector_types(Text *out, const Module *m)
+{
+    const struct { const char *name, *elements; } TYPES[] = {
+        { "__m128", "float __m128[4]" }, { "__m128d", "double __m128d[2]" },
+        { "__m128i", "long __m128i[2]" }
+    };
+
+    for (int k = 0; k < len(TYPES); k++)
+    {
+        bool is_used = false;
+
+        for (const Unit *u = units; is_single && u; u = u->next)
+            is_used |= uses(u, TYPES[k].name);
+        for (int i = 0; !is_single && i < m->part_count; i++)
+            is_used |= uses(m->parts[i], TYPES[k].name);
+        if (is_used)
+            text_printf(out, "typedef vector %s;\n", TYPES[k].elements);
+    }
+}
+
+/* The text of the module's file. */
+export Text write_module(const Module *m)
+{
+    Text out = { NULL };
+    const Unit *main = is_single ? units
+        : m->part_count ? m->parts[m->part_count - 1] : NULL;
+
+    for (const Unit *u = units; is_single && u; u = u->next)
+        if (!u->file->is_header)
+            main = u;
+    if (main)
+        text_puts(&out, file_comment(main));
+    text_puts(&out, "\nimport std;\n");
+    for (MapItem *i = map_first(&m->imports); i; i = map_next(i))
+        text_printf(&out, "import %v;\n", i->key);
+    if (m->is_root && !is_single)
+    {
+        text_puts(&out, "\n");
+        write_names(&out);
+    }
+    text_puts(&out, "\n");
+    write_vector_types(&out, m);
+    if (m->starts)
+        write_start(&out, m->starts);
+    if (is_single)
+    {
+        for (const Unit *u = units; u; u = u->next)
+            if (u->file->is_header)
+                write_unit(m, u, &out);
+        write_unit(m, main, &out);
+    }
+    else
+        for (int i = 0; i < m->part_count; i++)
+            write_unit(m, m->parts[i], &out);
+    if (main)
+        text_puts(&out, "\n");
+    return out;
+}

@@ -1,0 +1,90 @@
+/* std::stdc::fs - removing, renaming and temporary files */
+import std;
+import std::runtime::sys;
+
+import std::stdc::io::new_stream;
+import std::stdc::io::F_READ;
+import std::stdc::io::F_WRITE;
+
+export const int L_tmpnam = 20;
+export const int TMP_MAX = 238328;
+
+export extern int remove(const char *path)
+{
+    long r;
+
+    r = sys1(SYS_UNLINK, (long)path);
+    if (r == -EISDIR)
+        r = sys1(SYS_RMDIR, (long)path);
+    return (int)sysret(r);
+}
+
+export extern int rename(const char *from, const char *to)
+{
+    return (int)sysret(sys2(SYS_RENAME, (long)from, (long)to));
+}
+
+unsigned long name_state;                       /* a random number, or 0 */
+
+/* A fresh name in /tmp each time, unlikely to be anyone else's. */
+void make_name(char *s)
+{
+    const char digits[] = "0123456789abcdefghijklmnopqrstuvwxyz";
+    long now[2];
+    unsigned long v;
+    int i;
+
+    if (name_state == 0)
+    {
+        sys2(SYS_CLOCK_GETTIME, 0, (long)now);
+        name_state = (unsigned long)now[1] * 1000003 + (unsigned long)now[0]
+            + (unsigned long)sys0(SYS_GETPID) * 7919;
+    }
+    name_state = name_state * 6364136223846793005UL
+        + 1442695040888963407UL;
+    v = name_state >> 16;
+    strcpy(s, "/tmp/d");
+    for (i = 6; i < 15; i++)
+    {
+        s[i] = digits[v % 36];
+        v /= 36;
+    }
+    s[i] = 0;
+}
+
+char own_name[L_tmpnam];
+
+export extern char *tmpnam(char *s)
+{
+    int tries;
+
+    if (!s)
+        s = own_name;
+    for (tries = 0; tries < 1000; tries++)
+    {
+        make_name(s);
+        if (sys2(SYS_ACCESS, (long)s, 0) == -2)       /* ENOENT */
+            return s;
+    }
+    return NULL;
+}
+
+export extern nodiscard FILE *tmpfile(void)
+{
+    char name[L_tmpnam];
+    long fd;
+    FILE *f;
+
+    do
+    {
+        make_name(name);
+        fd = sys3(SYS_OPEN, (long)name, O_RDWR | O_CREAT | O_EXCL, 0o600);
+    } while (fd == -EEXIST);
+    if (sysret(fd) < 0)
+        return NULL;
+    sys1(SYS_UNLINK, (long)name);            /* vanishes when closed */
+    f = new_stream((int)fd, F_READ | F_WRITE, NULL);
+    if (!f)
+        sys1(SYS_CLOSE, fd);
+    return f;
+}

@@ -1,0 +1,12 @@
+import std;
+
+int main(void)
+{
+    int points = 40, passed = 0;
+
+    if (points >= 50)
+        printf("passed\n");
+        passed = passed + 1;
+    printf("%v\n", passed);
+    return 0;
+}

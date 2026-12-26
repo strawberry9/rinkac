@@ -1,0 +1,22 @@
+// Amounts of money, counted in cents.
+import std;
+
+export typedef long Cents;
+
+const int TAX_PER_CENT = 20;
+
+export Cents with_tax(Cents amount)
+{
+    return amount + rounded(amount * TAX_PER_CENT, 100);
+}
+
+export void print(Cents amount)
+{
+    printf("%ld.%02ld", amount / 100, amount % 100);
+}
+
+// a / b, rounded to the nearest whole number
+Cents rounded(Cents a, Cents b)
+{
+    return (a + b / 2) / b;
+}

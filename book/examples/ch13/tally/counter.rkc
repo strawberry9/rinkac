@@ -1,0 +1,35 @@
+// A counter that stops at a limit.
+import std;
+
+export typedef struct counter Counter;  // the name, for everyone
+
+struct counter                          // the members, for this file
+{
+    int value, limit;
+};
+
+export Counter *create(int limit)
+{
+    Counter *c = need(sizeof *c);
+
+    c->limit = limit;
+    return c;
+}
+
+export bool count(Counter *c)
+{
+    if (c->value == c->limit)
+        return false;
+    c->value++;
+    return true;
+}
+
+export int value(const Counter *c)
+{
+    return c->value;
+}
+
+export void destroy(Counter *c)
+{
+    free(c);
+}

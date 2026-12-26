@@ -1,0 +1,14 @@
+// Adds two whole numbers that the user types.
+import std;
+
+int main(void)
+{
+    int first = 0, second = 0;
+    int sum;
+
+    printf("Enter two whole numbers: ");
+    scanf("%d %d", &first, &second);
+    sum = first + second;
+    printf("%d + %d = %d\n", first, second, sum);
+    return 0;
+}

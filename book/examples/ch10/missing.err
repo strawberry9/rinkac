@@ -1,0 +1,6 @@
+missing.rkc:7:5: error: this switch has no case for 'SOUTH'
+    switch (d)
+    ^
+missing.rkc:7:5: note: a switch over 'Direction' handles every constant or has a 'default'
+    switch (d)
+    ^

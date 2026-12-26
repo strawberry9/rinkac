@@ -1,0 +1,3 @@
+3 -> 8 -> 15 -> 23 -> 42 -> end
+took out 15: true, took out 16: false
+3 -> 8 -> 23 -> 42 -> end

@@ -1,0 +1,70 @@
+/* std::stdc::math::fused - fma: x y + z with one rounding */
+import std;
+
+/* a + b = *high + *low, exactly */
+f80 two_sum(f80 a, f80 b, f80 *low)
+{
+    f80 s, t;
+
+    s = a + b;
+    t = s - a;
+    *low = (a - (s - t)) + (b - t);
+    return s;
+}
+
+/* The f80 next to `high` on the side of `low`, if `high` is even: then
+ * rounding it once more is rounding the exact high + low, as the last bit
+ * says that there was more. */
+f80 to_odd(f80 high, f80 low)
+{
+    struct { unsigned long m; unsigned short e; } bits;
+
+    if (low == 0)
+        return high;
+    memcpy(&bits, &high, 10);
+    if (bits.m & 1)
+        return high;
+    if ((high < 0) == (low < 0))
+        bits.m |= 1;
+    else if (bits.m << 1 == 0)        /* a power of 2: the step is half */
+    {
+        bits.m = ~(unsigned long)0;
+        bits.e--;
+    }
+    else
+    {
+        bits.m--;
+    }
+    memcpy(&high, &bits, 10);
+    return high;
+}
+
+export extern double fma(double x, double y, double z)
+{
+    const f80 SPLIT_32 = 4294967297.0f80;       /* 2^32 + 1 */
+    f80 a, b, ah, al, bh, bl, p, q, s, e, t, v;
+    double r;
+
+    if (!isfinite(x) || !isfinite(y) || !isfinite(z) || x == 0 || y == 0)
+        return x * y + z;
+    /* x y = p + q: the halves have 32 and 21 bits, so that their products
+     * are exact */
+    a = x;
+    b = y;
+    t = SPLIT_32 * a;
+    ah = (a - t) + t;
+    al = a - ah;
+    t = SPLIT_32 * b;
+    bh = (b - t) + t;
+    bl = b - bh;
+    p = a * b;
+    q = ((ah * bh - p) + ah * bl + al * bh) + al * bl;
+    /* p + z + q = v + t + e */
+    v = two_sum(p, z, &s);
+    s = two_sum(q, s, &e);
+    v = two_sum(v, s, &t);
+    r = (double)to_odd(v, t != 0 ? t : e);
+    if (isinf(r) || (r == 0 && v != 0))
+        errno = ERANGE;
+    return r;
+}

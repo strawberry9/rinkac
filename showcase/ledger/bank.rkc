@@ -1,0 +1,109 @@
+/* Accounts.  Others get pointers to them, but cannot see what is inside. */
+import std;
+import money;
+
+module journal "journal.rkc";
+
+export import bank::journal::print_journal;
+
+export typedef struct Account Account;
+struct Account
+{
+    const char *name;
+    Amount balance;
+    Account *next;
+};
+
+export typedef enum { DONE, NOTHING_TO_DO, SAME_ACCOUNT, NOT_ENOUGH } Result;
+
+Account *accounts;                    /* private to this file */
+
+export const char *text(Result r)
+{
+    const char *const texts[] = {
+        [DONE] = "done", [NOTHING_TO_DO] = "refused: no amount",
+        [SAME_ACCOUNT] = "refused: the same account",
+        [NOT_ENOUGH] = "refused: not enough money"
+    };
+
+    return texts[r];
+}
+
+export Account *open(const char *name)
+{
+    Account *a = malloc(sizeof *a);
+
+    if (!a)
+    {
+        perror("ledger");
+        exit(EXIT_FAILURE);
+    }
+    *a = (Account){ .name = name, .next = accounts };
+    accounts = a;
+    return a;
+}
+
+export const char *name(const Account *a)
+{
+    return a->name;
+}
+
+export Amount balance(const Account *a)
+{
+    return a->balance;
+}
+
+export Result deposit(Account *to, Amount a)
+{
+    if (compare(a, amount(0, 0)) <= 0)
+        return NOTHING_TO_DO;
+    to->balance = sum(to->balance, a);
+    journal::record(NULL, to->name, a);
+    return DONE;
+}
+
+export Result transfer(Account *from, Account *to, Amount a)
+{
+    if (compare(a, amount(0, 0)) <= 0)
+        return NOTHING_TO_DO;
+    if (from == to)
+        return SAME_ACCOUNT;
+    if (compare(from->balance, a) < 0)
+        return NOT_ENOUGH;
+    from->balance = difference(from->balance, a);
+    to->balance = sum(to->balance, a);
+    journal::record(from->name, to->name, a);
+    return DONE;
+}
+
+export Amount total(void)
+{
+    Amount all = amount(0, 0);
+
+    for (const Account *a = accounts; a; a = a->next)
+        all = sum(all, a->balance);
+    return all;
+}
+
+unittest "a refused transfer changes nothing"
+{
+    Account *a = open("a"), *b = open("b");
+
+    defer close_all();
+    deposit(a, amount(5, 0));
+    assert(transfer(a, b, amount(5, 1)) == NOT_ENOUGH);
+    assert(compare(balance(a), amount(5, 0)) == 0);
+    assert(transfer(a, b, amount(5, 0)) == DONE);
+    assert(compare(total(), balance(b)) == 0);
+}
+
+export void close_all(void)
+{
+    while (accounts)
+    {
+        Account *a = accounts;
+
+        accounts = a->next;
+        free(a);
+    }
+}

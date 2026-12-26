@@ -1,0 +1,12 @@
+// An index that is wrong only when the program runs.
+import std;
+
+int main(void)
+{
+    int visitors[7] = { 120, 95, 101, 88, 143, 260, 231 };
+    int day = 0;
+
+    while (scanf("%d", &day) == 1)
+        printf("day %v: %v visitors\n", day, visitors[day]);
+    return 0;
+}

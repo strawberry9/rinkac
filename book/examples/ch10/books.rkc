@@ -1,0 +1,46 @@
+// A shelf: an array of structures, sorted in two ways.
+import std;
+
+typedef struct
+{
+    const char *title;
+    int year;
+    double price;
+} Book;
+
+int by_year(const void *a, const void *b)
+{
+    return ((const Book *)a)->year - ((const Book *)b)->year;
+}
+
+int by_title(const void *a, const void *b)
+{
+    return strcmp(((const Book *)a)->title, ((const Book *)b)->title);
+}
+
+void list(const Book[] shelf)
+{
+    double total = 0;
+
+    for (size_t i = 0; i < len(shelf); i++)
+    {
+        printf("%-28s %4d %6.2f\n", shelf[i].title, shelf[i].year, shelf[i].price);
+        total += shelf[i].price;
+    }
+    printf("%-28s %4s %6.2f\n\n", "", "", total);
+}
+
+int main(void)
+{
+    Book shelf[] = {
+        { "The C Programming Language", 1978, 45.00 },
+        { "Algorithms + Data Structures", 1976, 38.50 },
+        { "The Mythical Man-Month", 1975, 29.90 }
+    };
+
+    qsort(shelf, len(shelf), sizeof shelf[0], by_year);
+    list(shelf);
+    qsort(shelf, len(shelf), sizeof shelf[0], by_title);
+    list(shelf);
+    return 0;
+}

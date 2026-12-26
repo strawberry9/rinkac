@@ -1,0 +1,3 @@
+equal.rkc:5:29: error: '==' compares addresses, not text: use 'strcmp'
+    if (argc > 1 && argv[1] == "help")
+                            ^

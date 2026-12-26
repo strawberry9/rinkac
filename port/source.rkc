@@ -1,0 +1,349 @@
+/* C source as tokens.  Each knows the white space and the comments before it,
+ * so that they can be written again. */
+import std;
+
+export typedef enum
+{
+    END, NAME, NUMBER, STRING, CHARACTER, SIGN,
+    DEFINE                            /* a macro, where it is defined */
+} Kind;
+
+export typedef struct
+{
+    const char *path;
+    const char *name;            /* without directories and ".c" */
+    bool is_header;
+    Map includes;              /* a File * for the path of each */
+    Token *tokens;             /* the last is END */
+    int count;
+} File;
+
+export typedef struct
+{
+    Kind kind;
+    bool first;                /* of its line */
+    bool from_macro;
+    bool is_kept;              /* a macro that stays a name */
+    bool is_named;             /* lift.rkc gave it this name */
+    int line;
+    const char *text;
+    const char *space;           /* before it, with the comments */
+    const char *behind;          /* DEFINE: a comment on its line */
+    const File *file;
+    void *macro;               /* DEFINE: a Macro */
+    void *unit;                /* the Unit that it is written to */
+    const void *hidden;        /* the macros it cannot be: a Hidden */
+} Token;
+
+export Arena memory;
+
+export const char *copy(const char[] s)
+{
+    return s.len ? arena_copy(&memory, s).ptr : "";
+}
+
+export const char *joined(const char *a, const char *b)
+{
+    size_t n = strlen(a), k = strlen(b);
+    char *s = arena_alloc(&memory, n + k + 1);
+
+    memcpy(s, a, n);
+    memcpy(s + n, b, k);
+    return s;
+}
+
+export bool is(const Token *t, const char *text)
+{
+    return (t->kind == NAME || t->kind == SIGN) && t->text[0] == text[0]
+        && strcmp(t->text, text) == 0;
+}
+
+export noreturn void give_up(const File *f, int line, const char *what)
+{
+    fprintf(stderr, "%s:%d: error: %s\n", f->path, line, what);
+    exit(EXIT_FAILURE);
+}
+
+Map texts;                            /* those of all tokens, each once */
+
+const char *shared(const char[] s)
+{
+    const char **known;
+
+    if (!s.len)
+        return "";
+    known = map_find(&texts, s);
+    if (!known)
+    {
+        const char *new = copy(s);
+
+        known = map_add(&texts, s, sizeof *known);
+        *known = new;
+    }
+    return *known;
+}
+
+/* The text without the backslashes that join lines.  The line breaks that
+ * go come back at the end of the line, so that all others keep their number. */
+const char[] join_lines(const char[] s)
+{
+    char *to = arena_alloc(&memory, s.len + 1);
+    size_t n = 0, owed = 0;
+
+    for (size_t i = 0; i < s.len; i++)
+    {
+        if (s[i] == '\r' && i + 1 < s.len && s[i + 1] == '\n')
+            continue;
+        if (s[i] == '\\' && slice_starts(s[i + 1..], "\n"))
+        {
+            i++;
+            owed++;
+        }
+        else if (s[i] == '\\' && slice_starts(s[i + 1..], "\r\n"))
+        {
+            i += 2;
+            owed++;
+        }
+        else
+        {
+            to[n++] = s[i];
+            for (; s[i] == '\n' && owed; owed--)
+                to[n++] = '\n';
+        }
+    }
+    return to[0..n];
+}
+
+bool is_name(char c)
+{
+    return isalnum(c) || c == '_' || c == '$' || c >= 0x80;
+}
+
+/* How many of the bytes from i on are one sign? */
+size_t sign_length(const char[] s)
+{
+    const char *const LONG[] = {
+        "...", "<<=", ">>=", "->", "++", "--", "<<", ">>", "<=", ">=", "==",
+        "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
+        "##"
+    };
+
+    for (int k = 0; k < len(LONG); k++)
+        if (slice_starts(s, string_slice(LONG[k])))
+            return strlen(LONG[k]);
+    return 1;
+}
+
+/* The end of the string or character that begins at i. */
+size_t quoted(const File *f, const char[] s, size_t i, int line)
+{
+    char quote = s[i++];
+
+    for (; i < s.len && s[i] != quote; i++)
+    {
+        if (s[i] == '\n')
+            give_up(f, line, "a string has no end");
+        if (s[i] == '\\')
+            i++;
+    }
+    if (i >= s.len)
+        give_up(f, line, "a string has no end");
+    return i + 1;
+}
+
+/* All tokens of a text. */
+export void read_tokens(File *f, const char[] text)
+{
+    const char[] s = join_lines(text);
+    size_t i = 0;
+    int line = 1;
+    bool first = true;
+
+    for (;;)
+    {
+        Token t = { .file = f };
+        size_t start = i, end;
+
+        while (i < s.len)
+        {
+            if (slice_starts(s[i..], "/*"))
+            {
+                ptrdiff_t length = slice_find(s[i + 2..], "*/");
+
+                if (length < 0)
+                    give_up(f, line, "a comment has no end");
+                for (end = i + (size_t)length + 4; i < end; i++)
+                    line += s[i] == '\n';
+                continue;
+            }
+            if (slice_starts(s[i..], "//"))
+                while (i < s.len && s[i] != '\n')
+                    i++;
+            if (i >= s.len || !isspace(s[i]))
+                break;
+            if (s[i] == '\n')
+            {
+                line++;
+                first = true;
+            }
+            i++;
+        }
+        t.space = shared(s[start..i]);
+        t.line = line;
+        t.first = first;
+        first = false;
+        start = i;
+        if (i >= s.len)
+        {
+            t.kind = END;
+            t.text = "";
+        }
+        else if (s[i] == '"' || s[i] == '\'')
+        {
+            t.kind = s[i] == '"' ? STRING : CHARACTER;
+            i = quoted(f, s, i, line);
+        }
+        else if (s[i] == 'L' && i + 1 < s.len
+                 && (s[i + 1] == '"' || s[i + 1] == '\''))
+        {
+            t.kind = s[i + 1] == '"' ? STRING : CHARACTER;
+            i = quoted(f, s, i + 1, line);
+        }
+        else if (isdigit(s[i])
+                 || (s[i] == '.' && i + 1 < s.len && isdigit(s[i + 1])))
+        {
+            t.kind = NUMBER;
+            while (i < s.len && (is_name(s[i]) || s[i] == '.'
+                                 || ((s[i] == '+' || s[i] == '-')
+                                     && strchr("eEpP", s[i - 1])
+                                     && !slice_starts(s[start..i], "0x"))))
+                i++;
+        }
+        else if (is_name(s[i]))
+        {
+            t.kind = NAME;
+            while (i < s.len && is_name(s[i]))
+                i++;
+        }
+        else
+        {
+            t.kind = SIGN;
+            i += sign_length(s[i..]);
+        }
+        if (t.kind != END)
+            t.text = shared(s[start..i]);
+        f->tokens = grow(f->tokens, (size_t)f->count, sizeof(Token));
+        f->tokens[f->count++] = t;
+        if (t.kind == END)
+            break;
+    }
+}
+
+/* The path without its directories and what follows the last point. */
+const char *plain_name(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    const char *name = slash ? slash + 1 : path;
+    const char *dot = strrchr(name, '.');
+
+    return dot && dot != name ? copy(name[0..dot - name]) : name;
+}
+
+Map files;
+
+/* The file of this path, which is read once.  NULL if it is not there. */
+export File *open_file(const char *path)
+{
+    File **known = map_find(&files, string_slice(path));
+    Text text = { NULL };
+    File *f;
+
+    if (known)
+        return *known;
+    if (!read_file(path, &text))
+        return NULL;
+    f = need(sizeof *f);
+    f->path = copy(string_slice(path));
+    f->name = plain_name(f->path);
+    f->is_header = slice_ends(string_slice(path), ".h");
+    read_tokens(f, text_slice(&text));
+    text_free(&text);
+    known = map_add(&files, string_slice(path), sizeof f);
+    *known = f;
+    return f;
+}
+
+export void free_files(void)
+{
+    for (MapItem *i = map_first(&files); i; i = map_next(i))
+    {
+        File *f = *(File * *)i->value;
+
+        free(f->tokens);
+        f->tokens = NULL;
+    }
+}
+
+/* ---- the basic types ---- */
+
+export bool is_basic(const Token *t)
+{
+    const char *const WORDS[] = {
+        "char", "short", "int", "long", "float", "double", "signed",
+        "unsigned", "__signed__", "__int128", "__int128_t", "__uint128_t"
+    };
+
+    for (int i = 0; t->kind == NAME && i < len(WORDS); i++)
+        if (strcmp(t->text, WORDS[i]) == 0)
+            return true;
+    return false;
+}
+
+export bool long_double;              /* there was one */
+
+/* The type whose words begin at t[*i], such as `unsigned long`, in the words
+ * that it has.  Qualifiers between them are counted; *i goes behind the last
+ * word of the type.  A long double is a double. */
+export const char *read_basic(const Token *t, int *i, int *consts,
+                              int *volatiles)
+{
+    Text words = { NULL };
+    bool is_double = false, is_long = false;
+    int consts_seen = 0, volatiles_seen = 0;
+    const char *result;
+
+    for (int k = *i;; k++)
+    {
+        const char *word = t[k].text;
+
+        if (is(&t[k], "const"))
+        {
+            consts_seen++;
+            continue;
+        }
+        if (is(&t[k], "volatile"))
+        {
+            volatiles_seen++;
+            continue;
+        }
+        if (!is_basic(&t[k]))
+            break;
+        if (is(&t[k], "__signed__"))
+            word = "signed";
+        else if (is(&t[k], "__int128_t"))
+            word = "__int128";
+        else if (is(&t[k], "__uint128_t"))
+            word = "unsigned __int128";
+        is_double |= is(&t[k], "double");
+        is_long |= is(&t[k], "long");
+        text_printf(&words, "%s%s", words.size ? " " : "", word);
+        *i = k + 1;
+        *consts += consts_seen;
+        *volatiles += volatiles_seen;
+        consts_seen = volatiles_seen = 0;
+    }
+    long_double |= is_double && is_long;
+    result = is_double ? "double" : copy(text_slice(&words));
+    text_free(&words);
+    return result;
+}

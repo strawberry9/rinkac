@@ -1,0 +1,17 @@
+/* std::posix::math - constants that C leaves to the program, and random
+ * numbers that nobody can foretell */
+import std;
+import std::runtime::sys;
+
+export const double M_PI = 3.141592653589793;
+export const double M_E = 2.718281828459045;
+
+/* Fill the n bytes at p, 256 at most, with random ones from the system, which
+ * are good for keys and passwords, as those of rand are not. */
+export extern nodiscard int getentropy(void *p, size_t n)
+{
+    if (n <= 256)
+        return sysret(sys3(SYS_GETRANDOM, (long)p, (long)n, 0)) < 0 ? -1 : 0;
+    errno = EIO;
+    return -1;
+}

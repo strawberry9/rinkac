@@ -1,0 +1,41 @@
+/* std::runtime::search - what strstr, memmem and slice_find have in common */
+import std;
+
+import std::stdc::memory::blocks::Bytes;
+
+/* The first place in the n bytes at s where the m bytes at t are, or NULL.
+ * 16 places at a time, of which those are compared where the first byte and
+ * the last one are the same; then, where fewer than 16 are left, those where
+ * the first byte is. */
+export void *find_block(const void *s, size_t n, const void *t, size_t m)
+{
+    const char *p = s, *q = t, *at;
+    Bytes first, last;
+    int found;
+
+    if (m == 0)
+        return (void *)s;
+    first = (Bytes)q[0];
+    last = (Bytes)q[m - 1];
+    for (; m > 1 && n >= m && n - m >= 15; p += 16, n -= 16)
+    {
+        found = vector_signs((*(const Bytes *)p == first) & (*(const Bytes *)&p[m - 1] == last));
+        for (; found; found &= found - 1)
+        {
+            at = p + lowest_bit((unsigned long)found);
+            if (memcmp(at + 1, q + 1, m - 2) == 0)
+                return (void *)at;
+        }
+    }
+    while (n >= m)
+    {
+        at = memchr(p, q[0], n - m + 1);
+        if (!at)
+            break;
+        if (memcmp(at, t, m) == 0)
+            return (void *)at;
+        n -= (size_t)(at - p) + 1;
+        p = at + 1;
+    }
+    return NULL;
+}

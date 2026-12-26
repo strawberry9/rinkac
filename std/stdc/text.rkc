@@ -1,0 +1,226 @@
+/* std::stdc::text - strings, characters, and text that stands for numbers */
+import std;
+
+export module chars "text/chars.rkc";
+export module numbers "text/numbers.rkc";
+export module wide "text/wide.rkc";
+
+export import std::stdc::text::chars;
+export import std::stdc::text::numbers;
+export import std::stdc::text::wide;
+
+import std::stdc::memory::blocks::Bytes;
+import std::stdc::memory::blocks::stops;
+import std::stdc::memory::blocks::at_edge;
+import std::runtime::search::find_block;
+
+export extern size_t strlen(const char *s);      /* asm/mem.s */
+
+export extern char *strcpy(char *d, const char *s)
+{
+    memcpy(d, s, strlen(s) + 1);
+    return d;
+}
+
+export extern char *strncpy(char *d, const char *s, size_t n)
+{
+    size_t have = strnlen(s, n);
+
+    memcpy(d, s, have);
+    memset(d + have, 0, n - have);
+    return d;
+}
+
+export extern char *strcat(char *d, const char *s)
+{
+    strcpy(d + strlen(d), s);
+    return d;
+}
+
+export extern char *strncat(char *d, const char *s, size_t n)
+{
+    char *end = d + strlen(d);
+    size_t have = strnlen(s, n);
+
+    memcpy(end, s, have);
+    end[have] = 0;
+    return d;
+}
+
+/* Strings are compared 16 characters at a time, as one vector, as long as
+ * these are the same and none ends the string. */
+export extern int strcmp(const char *a, const char *b)
+{
+    int found;
+
+    if (*a != *b)
+        return *a - *b;               /* as most often */
+    for (;;)
+    {
+        if (at_edge(a) || at_edge(b))
+        {
+            if (*a != *b || !*a)
+                return *a - *b;
+            a++;
+            b++;
+            continue;
+        }
+        found = stops(*(const Bytes *)a, *(const Bytes *)b);
+        if (found)
+            break;
+        a += 16;
+        b += 16;
+    }
+    a += lowest_bit((unsigned long)found);
+    b += lowest_bit((unsigned long)found);
+    return *a - *b;
+}
+
+export extern int strncmp(const char *a, const char *b, size_t n)
+{
+    int found;
+
+    for (;;)
+    {
+        if (n < 16 || at_edge(a) || at_edge(b))
+        {
+            if (n == 0)
+                return 0;
+            if (*a != *b || !*a)
+                return *a - *b;
+            a++;
+            b++;
+            n--;
+            continue;
+        }
+        found = stops(*(const Bytes *)a, *(const Bytes *)b);
+        if (found)
+            break;
+        a += 16;
+        b += 16;
+        n -= 16;
+    }
+    a += lowest_bit((unsigned long)found);
+    b += lowest_bit((unsigned long)found);
+    return *a - *b;
+}
+
+export extern int strcoll(const char *a, const char *b)
+{
+    return strcmp(a, b);
+}
+
+export extern size_t strxfrm(char *d, const char *s, size_t n)
+{
+    size_t len;
+
+    len = strlen(s);
+    if (len < n)
+        memcpy(d, s, len + 1);
+    return len;
+}
+
+/* Where c is first in s, or else where s ends: asm/find.s */
+extern const char *__first_or_end(const char *s, int c);
+
+export extern char *strchr(const char *s, int c)
+{
+    s = __first_or_end(s, (char)c);
+    return *s == (char)c ? (char *)s : NULL;
+}
+
+/* A block of 16 bytes at a multiple of 16 never reaches into another page,
+ * so the first one is read from before s, and what it has there is left
+ * out.  The last block with a c is kept until s ends. */
+export extern char *strrchr(const char *s, int c)
+{
+    const char *p = (const char *)((size_t)s & ~15ul), *last = NULL;
+    Bytes all = (Bytes)(char)c, x;
+    int keep = 0xffff << ((size_t)s & 15), hits, ends, before = 0;
+
+    for (;; p += 16, keep = 0xffff)
+    {
+        x = *(const Bytes *)p;
+        hits = vector_signs(x == all) & keep;
+        ends = vector_signs(x == 0) & keep;
+        if (ends)
+            break;
+        if (hits)
+        {
+            last = p;
+            before = hits;
+        }
+    }
+    hits &= (ends & -ends) * 2 - 1;   /* up to where s ends: c can be 0 */
+    if (hits)
+        return (char *)p + highest_bit((unsigned long)hits);
+    return before ? (char *)last + highest_bit((unsigned long)before) : NULL;
+}
+
+/* Length of the prefix of s whose characters are (in = 1) or are not
+ * (in = 0) in set. */
+size_t span(const char *s, const char *set, int in)
+{
+    char member[256];
+    size_t n;
+
+    if (!in && set[0] && !set[1])     /* one character: as strchr finds it */
+        return (size_t)(__first_or_end(s, set[0]) - s);
+    memset(member, 0, sizeof member);
+    for (; *set; set++)
+        member[*set] = 1;
+    for (n = 0; s[n] && member[s[n]] == in; n++) {}
+    return n;
+}
+
+export extern size_t strspn(const char *s, const char *set)
+{
+    return span(s, set, 1);
+}
+
+export extern size_t strcspn(const char *s, const char *set)
+{
+    return span(s, set, 0);
+}
+
+export extern char *strpbrk(const char *s, const char *set)
+{
+    s += span(s, set, 0);
+    return *s ? (char *)s : NULL;
+}
+
+/* Knuth-Morris-Pratt would need memory; find_block compares only where the
+ * first character is the same. */
+export extern char *strstr(const char *s, const char *t)
+{
+    return find_block(s, strlen(s), t, strlen(t));
+}
+
+/* What strtok does, and strtok_r of POSIX, with the place to go on from in
+ * *next. */
+char *next_part(char *s, const char *set, char **next)
+{
+    char *end;
+
+    if (!s)
+        s = *next;
+    if (!s)
+        return NULL;
+    s += span(s, set, 1);
+    if (!*s)
+    {
+        *next = NULL;
+        return NULL;
+    }
+    end = s + span(s, set, 0);
+    *next = *end ? end + 1 : NULL;
+    *end = 0;
+    return s;
+}
+
+char *next_token;                       /* where strtok goes on */
+
+export extern char *strtok(char *s, const char *set)
+{
+    return next_part(s, set, &next_token);
+}

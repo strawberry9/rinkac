@@ -1,0 +1,10 @@
+import std;
+
+int main(void)
+{
+    int degrees = 20;
+
+    if (degrees = 100)
+        printf("Water boils.\n");
+    return 0;
+}

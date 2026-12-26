@@ -1,0 +1,950 @@
+/* Showcase: a format of bits.
+ *
+ * gzip's format, written and read: the search for repetitions, Huffman codes
+ * made to measure, the three kinds of blocks, and the check sum.  What it
+ * writes, gzip reads, and the other way round:
+ *
+ *     rinkac -o deflate deflate.rkc
+ *     ./deflate -c <deflate.rkc | gzip -d | cmp - deflate.rkc
+ *     gzip -9 <deflate.rkc | ./deflate -d | cmp - deflate.rkc
+ *
+ * Without arguments it packs its standard input and data that it makes
+ * itself, unpacks them again, reads three streams that zlib made, and then
+ * damaged ones.
+ *
+ * Shows: bits put together and taken apart with shifts in an unsigned long;
+ * slices for everything that is read, so that a damaged stream ends in a
+ * message and cannot make the program read or write past an end; constant
+ * tables; a Text that grows by a byte at a time, with its memory given back
+ * by defer.
+ */
+import std;
+
+unsigned crc_table[256];
+
+unsigned crc_of(const char[] data)
+{
+    unsigned crc = 0xffffffff;
+
+    if (crc_table[1] == 0)
+        for (unsigned i = 0; i < 256; i++)
+        {
+            unsigned c = i;
+
+            for (int k = 0; k < 8; k++)
+                c = c & 1 ? c >> 1 ^ 0xedb88320 : c >> 1;
+            crc_table[i] = c;
+        }
+    for (size_t i = 0; i < len(data); i++)
+        crc = crc_table[(crc ^ data[i]) & 255] ^ crc >> 8;
+    return ~crc;
+}
+
+/* ------------------------------------------------------------------- codes */
+
+/* A length of 3 to 258 is one of 29 codes and some more bits, a distance of
+ * 1 to 32768 one of 30. */
+const unsigned short LENGTH_BASE[] = {
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59,
+    67, 83, 99, 115, 131, 163, 195, 227, 258,
+};
+const char LENGTH_MORE[] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5,
+    5, 5, 5, 0,
+};
+const unsigned short DISTANCE_BASE[] = {
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
+    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+};
+const char DISTANCE_MORE[] = {
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
+    11, 11, 12, 12, 13, 13,
+};
+/* the order in which a block gives the lengths of the codes for lengths */
+const char ORDER[] = {
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+};
+
+const size_t LITERALS = 288, DISTANCES = 30, END = 256;
+const int LONGEST = 15;
+
+void fixed_lengths(char[] literal, char[] distance)
+{
+    for (size_t i = 0; i < LITERALS; i++)
+        literal[i] = i < 144 ? 8 : i < 256 ? 9 : i < 280 ? 7 : 8;
+    for (size_t i = 0; i < DISTANCES; i++)
+        distance[i] = 5;
+}
+
+/* ----------------------------------------------------------------- packing */
+
+/* The lengths of Huffman codes for these frequencies: the rarer a symbol,
+ * the longer its code.  No code may be longer than `longest`; if one is,
+ * the frequencies are halved, which flattens the tree, until none is. */
+void code_lengths(const unsigned[] frequency, char[] length, int longest)
+{
+    unsigned weight[2 * LITERALS], f[LITERALS];
+    unsigned short order[LITERALS], parent[2 * LITERALS], depth[2 * LITERALS];
+    size_t n = len(frequency), used = 0;
+
+    for (size_t i = 0; i < n; i++)
+    {
+        f[i] = frequency[i];
+        length[i] = 0;
+        if (f[i])
+            order[used++] = (unsigned short)i;
+    }
+    if (used < 2)                     /* a code of no bits is not allowed */
+    {
+        length[used ? order[0] : 0] = 1;
+        return;
+    }
+    for (;;)
+    {
+        size_t leaf = 0, inner = used, made = used;
+        int deepest = 0;
+
+        /* by frequency: an insertion sort, as there are few */
+        for (size_t i = 1; i < used; i++)
+        {
+            unsigned short s = order[i];
+            size_t k = i;
+
+            for (; k > 0 && f[order[k - 1]] > f[s]; k--)
+                order[k] = order[k - 1];
+            order[k] = s;
+        }
+        for (size_t i = 0; i < used; i++)
+            weight[i] = f[order[i]];
+        /* join the two lightest, until one is left: leaves are taken in
+         * their order, and so are the nodes made of them */
+        while (made < 2 * used - 1)
+        {
+            weight[made] = 0;
+            for (int k = 0; k < 2; k++)
+            {
+                size_t pick;
+
+                if (leaf < used
+                    && (inner == made || weight[leaf] <= weight[inner]))
+                    pick = leaf++;
+                else
+                    pick = inner++;
+                weight[made] += weight[pick];
+                parent[pick] = (unsigned short)made;
+            }
+            made++;
+        }
+        depth[made - 1] = 0;
+        for (size_t i = made - 1; i-- > 0;)
+        {
+            depth[i] = depth[parent[i]] + 1;
+            if (i < used)
+            {
+                length[order[i]] = (char)depth[i];
+                if (depth[i] > deepest)
+                    deepest = depth[i];
+            }
+        }
+        if (deepest <= longest)
+            return;
+        for (size_t i = 0; i < used; i++)
+            f[order[i]] = (f[order[i]] + 1) / 2;
+    }
+}
+
+/* The codes for these lengths, as the format numbers them: shorter ones
+ * first, and symbols in their order.  They are written from their highest
+ * bit, and everything else from the lowest, so they are kept turned round. */
+void codes_of(const char[] length, unsigned short[] code)
+{
+    unsigned short next[LONGEST + 2] = { 0 };
+    unsigned short count[LONGEST + 1] = { 0 };
+
+    for (size_t i = 0; i < len(length); i++)
+        count[length[i]]++;
+    count[0] = 0;
+    for (int bits = 1; bits <= LONGEST; bits++)
+        next[bits + 1] = (unsigned short)((next[bits] + count[bits]) << 1);
+    for (size_t i = 0; i < len(length); i++)
+    {
+        unsigned short c = next[length[i]]++, turned = 0;
+
+        for (int k = 0; k < length[i]; k++)
+            turned |= (c >> k & 1) << (length[i] - 1 - k);
+        code[i] = length[i] ? turned : 0;
+    }
+}
+
+typedef struct
+{
+    Text *out;
+    unsigned long bits;
+    int count;
+} Writer;
+
+void put_bits(Writer *w, unsigned value, int n)
+{
+    w->bits |= (unsigned long)value << w->count;
+    w->count += n;
+    for (; w->count >= 8; w->count -= 8)
+    {
+        text_putc(w->out, (char)w->bits);
+        w->bits >>= 8;
+    }
+}
+
+void to_byte(Writer *w)
+{
+    if (w->count > 0)
+        put_bits(w, 0, 8 - w->count);
+}
+
+size_t length_code(unsigned length)
+{
+    size_t c = len(LENGTH_BASE) - 1;
+
+    while (LENGTH_BASE[c] > length)
+        c--;
+    return c;
+}
+
+size_t distance_code(unsigned distance)
+{
+    size_t c = len(DISTANCE_BASE) - 1;
+
+    while (DISTANCE_BASE[c] > distance)
+        c--;
+    return c;
+}
+
+/* What the search found: a byte, or `length << 16 | distance` with the top
+ * bit set, which says "the next bytes are those that begin so far back". */
+const unsigned REPEAT = 0x80000000;
+
+/* How many bits the tokens take with these code lengths. */
+unsigned long cost(const unsigned[] literals, const unsigned[] distances, const char[] literal,
+        const char[] distance)
+{
+    unsigned long bits = 0;
+
+    for (size_t i = 0; i < LITERALS; i++)
+        bits += (unsigned long)literals[i]
+            * (literal[i] + (i > 264 && i < 286 ? LENGTH_MORE[i - 257] : 0));
+    for (size_t i = 0; i < DISTANCES; i++)
+        bits += (unsigned long)distances[i] * (distance[i] + DISTANCE_MORE[i]);
+    return bits;
+}
+
+void put_tokens(Writer *w, const unsigned[] tokens, const char[] literal,
+              const char[] distance)
+{
+    unsigned short lcode[LITERALS], dcode[DISTANCES];
+
+    codes_of(literal, lcode);
+    codes_of(distance, dcode);
+    for (size_t i = 0; i < len(tokens); i++)
+    {
+        unsigned t = tokens[i];
+
+        if (!(t & REPEAT))
+        {
+            put_bits(w, lcode[t], literal[t]);
+            continue;
+        }
+
+        unsigned length = t >> 16 & 0x7fff, back = t & 0xffff;
+        size_t c = length_code(length), d = distance_code(back);
+
+        put_bits(w, lcode[257 + c], literal[257 + c]);
+        put_bits(w, length - LENGTH_BASE[c], LENGTH_MORE[c]);
+        put_bits(w, dcode[d], distance[d]);
+        put_bits(w, back - DISTANCE_BASE[d], DISTANCE_MORE[d]);
+    }
+    put_bits(w, lcode[END], literal[END]);
+}
+
+/* One block, of the kind that is the shortest for it.  `raw` are the bytes
+ * that the tokens stand for. */
+void put_block(Writer *w, const unsigned[] tokens, const char[] raw, bool last)
+{
+    unsigned literals[LITERALS] = { 0 }, distances[DISTANCES] = { 0 };
+    unsigned lengths[19] = { 0 };
+    char literal[LITERALS], distance[DISTANCES];
+    char fixed[LITERALS], fixed_d[DISTANCES];
+    char both[LITERALS + DISTANCES], length[19], run[LITERALS + DISTANCES],
+        times[LITERALS + DISTANCES];
+    unsigned short code[19];
+    size_t nl = LITERALS - 2, nd = DISTANCES, nboth, runs = 0, kept = 19;
+    unsigned long made, same, plain;
+
+    for (size_t i = 0; i < len(tokens); i++)
+        if (tokens[i] & REPEAT)
+        {
+            literals[257 + length_code(tokens[i] >> 16 & 0x7fff)]++;
+            distances[distance_code(tokens[i] & 0xffff)]++;
+        }
+        else
+            literals[tokens[i]]++;
+    literals[END] = 1;
+    code_lengths(literals[..], literal[..], LONGEST);
+    code_lengths(distances[..], distance[..], LONGEST);
+    fixed_lengths(fixed[..], fixed_d[..]);
+
+    /* The lengths of the codes are themselves written with a code, in
+     * which 16 repeats the last length, and 17 and 18 are runs of zeros. */
+    while (nl > 257 && literal[nl - 1] == 0)
+        nl--;
+    while (nd > 1 && distance[nd - 1] == 0)
+        nd--;
+    nboth = nl + nd;
+    memcpy(both, literal, nl);
+    memcpy(both + nl, distance, nd);
+    for (size_t i = 0; i < nboth;)
+    {
+        size_t n = 1;
+
+        while (i + n < nboth && both[i + n] == both[i])
+            n++;
+        if (both[i] == 0 && n >= 3)
+        {
+            n = n > 138 ? 138 : n;
+            run[runs] = n < 11 ? 17 : 18;
+            times[runs++] = (char)n;
+        }
+        else if (n >= 4)
+        {
+            n = n > 7 ? 7 : n;
+            run[runs] = both[i];
+            times[runs++] = 0;
+            run[runs] = 16;
+            times[runs++] = (char)(n - 1);
+        }
+        else
+        {
+            n = 1;
+            run[runs] = both[i];
+            times[runs++] = 0;
+        }
+        i += n;
+    }
+    for (size_t i = 0; i < runs; i++)
+        lengths[run[i]]++;
+    code_lengths(lengths[..], length[..], 7);
+    while (kept > 4 && length[ORDER[kept - 1]] == 0)
+        kept--;
+
+    made = 3 + 14 + 3 * kept
+        + cost(literals[..], distances[..], literal[..], distance[..]);
+    for (size_t i = 0; i < runs; i++)
+        made += length[run[i]]
+            + (run[i] == 16 ? 2 : run[i] == 17 ? 3 : run[i] == 18 ? 7 : 0);
+    same = 3 + cost(literals[..], distances[..], fixed[..], fixed_d[..]);
+    plain = (unsigned long)(len(raw) + 5 * (len(raw) / 65535 + 1)) * 8;
+
+    if (plain <= made && plain <= same)
+    {
+        size_t at = 0;
+
+        do
+        {
+            size_t n = len(raw) - at > 65535 ? 65535 : len(raw) - at;
+
+            put_bits(w, last && at + n == len(raw) ? 1 : 0, 3);
+            to_byte(w);
+            put_bits(w, (unsigned)n, 16);
+            put_bits(w, (unsigned)n ^ 0xffff, 16);
+            for (size_t i = 0; i < n; i++)
+                text_putc(w->out, raw[at + i]);
+            at += n;
+        } while (at < len(raw));
+        return;
+    }
+    if (same <= made)
+    {
+        put_bits(w, (last ? 1 : 0) | 1 << 1, 3);
+        put_tokens(w, tokens, fixed[..], fixed_d[..]);
+        return;
+    }
+    put_bits(w, (last ? 1 : 0) | 2 << 1, 3);
+    put_bits(w, (unsigned)(nl - 257), 5);
+    put_bits(w, (unsigned)(nd - 1), 5);
+    put_bits(w, (unsigned)(kept - 4), 4);
+    for (size_t i = 0; i < kept; i++)
+        put_bits(w, length[ORDER[i]], 3);
+    codes_of(length[..], code[..]);
+    for (size_t i = 0; i < runs; i++)
+    {
+        put_bits(w, code[run[i]], length[run[i]]);
+        if (run[i] == 16)
+            put_bits(w, times[i] - 3, 2);
+        else if (run[i] == 17)
+            put_bits(w, times[i] - 3, 3);
+        else if (run[i] == 18)
+            put_bits(w, times[i] - 11, 7);
+    }
+    put_tokens(w, tokens, literal[..nl], distance[..nd]);
+}
+
+/* The search.  Every place is entered in a table by its next three bytes;
+ * those with the same entry are a chain, the nearest first. */
+const size_t WINDOW = 32768, CHAINS = 1 << 15;
+const unsigned SHORTEST = 3, LARGEST = 258;
+const int TRIES = 64;
+
+typedef struct
+{
+    const char[] in;
+    int head[CHAINS];                 /* the last place with this entry + 1 */
+    int before[WINDOW];               /* for a place, the one before it */
+    size_t entered;                    /* all places below this are entered */
+} Search;
+
+size_t entry(const char[] in, size_t p)
+{
+    return ((unsigned)in[p] << 10 ^ (unsigned)in[p + 1] << 5 ^ in[p + 2]) & (CHAINS - 1);
+}
+
+void enter_until(Search *s, size_t end)
+{
+    for (; s->entered < end; s->entered++)
+    {
+        if (s->entered + SHORTEST > len(s->in))
+            continue;
+
+        size_t e = entry(s->in, s->entered);
+
+        s->before[s->entered % WINDOW] = s->head[e];
+        s->head[e] = (int)s->entered + 1;
+    }
+}
+
+/* The longest repetition of what begins at p, and how far back it is. */
+unsigned longest_at(const Search *s, size_t p, unsigned *back)
+{
+    const char[] in = s->in;
+    size_t most = len(in) - p < LARGEST ? len(in) - p : LARGEST;
+    unsigned best = 0;
+    size_t at;
+
+    if (p + SHORTEST > len(in))
+        return 0;
+    at = (size_t)s->head[entry(in, p)];
+    for (int tries = 0; at > 0 && tries < TRIES; tries++)
+    {
+        size_t from = at - 1, n = 0;
+
+        if (from >= p || p - from > WINDOW)
+            break;
+        /* only one that has the byte after the best can be longer */
+        if (in[from + best] == in[p + best])
+            while (n < most && in[from + n] == in[p + n])
+                n++;
+        if (n > best)
+        {
+            best = (unsigned)n;
+            *back = (unsigned)(p - from);
+            if (n == most)
+                break;
+        }
+        at = (size_t)s->before[from % WINDOW];
+        if (at > from)                /* the entry is of a newer place */
+            break;
+    }
+    return best >= SHORTEST ? best : 0;
+}
+
+void deflate(const char[] in, Text *out)
+{
+    const size_t MOST = 1 << 15;
+    Search *s = calloc(1, sizeof(Search));
+    unsigned *tokens = malloc(MOST * sizeof(unsigned));
+    Writer w = { out };
+    size_t count = 0, start = 0, p = 0;
+
+    if (!s || !tokens)
+    {
+        fprintf(stderr, "deflate: no memory\n");
+        exit(2);
+    }
+    defer free(s);
+    defer free(tokens);
+    s->in = in;
+    while (p < len(in))
+    {
+        unsigned back = 0, later = 0;
+        unsigned n = longest_at(s, p, &back);
+
+        /* a longer one may begin at the next byte */
+        if (n > 0 && n < 32)
+        {
+            enter_until(s, p + 1);
+            if (longest_at(s, p + 1, &later) > n)
+                n = 0;
+        }
+        if (n > 0)
+            tokens[count++] = REPEAT | n << 16 | back;
+        else
+            tokens[count++] = in[p];
+        p += n > 0 ? n : 1;
+        enter_until(s, p);
+        if (count == MOST)
+        {
+            put_block(&w, tokens[0..count], in[start..p], p == len(in));
+            count = 0;
+            start = p;
+        }
+    }
+    if (count > 0 || len(in) == 0)
+        put_block(&w, tokens[0..count], in[start..p], true);
+    to_byte(&w);
+}
+
+/* --------------------------------------------------------------- unpacking */
+
+typedef struct
+{
+    const char[] in;
+    size_t at;
+    unsigned long bits;
+    int count;
+    bool ended;                       /* more was asked for than there is */
+} Reader;
+
+unsigned get_bits(Reader *r, int n)
+{
+    unsigned v;
+
+    while (r->count < n)
+    {
+        if (r->at == len(r->in))
+        {
+            r->ended = true;
+            return 0;
+        }
+        r->bits |= (unsigned long)r->in[r->at++] << r->count;
+        r->count += 8;
+    }
+    v = (unsigned)(r->bits & ((unsigned long)1 << n) - 1);
+    r->bits >>= n;
+    r->count -= n;
+    return v;
+}
+
+/* To read a code: how many codes there are of each length, and the symbols
+ * in the order of their codes. */
+typedef struct
+{
+    unsigned short count[LONGEST + 1];
+    unsigned short symbol[LITERALS];
+} Table;
+
+/* false if these cannot be the lengths of a code */
+bool table_of(Table *t, const char[] length)
+{
+    unsigned short first[LONGEST + 2];
+    int left = 1;
+
+    memset(t->count, 0, sizeof t->count);
+    for (size_t i = 0; i < len(length); i++)
+        t->count[length[i]]++;
+    t->count[0] = 0;
+    first[1] = 0;
+    for (int bits = 1; bits <= LONGEST; bits++)
+    {
+        left = left * 2 - t->count[bits];
+        if (left < 0)
+            return false;             /* more codes than the bits allow */
+        first[bits + 1] = first[bits] + t->count[bits];
+    }
+    for (size_t i = 0; i < len(length); i++)
+        if (length[i])
+            t->symbol[first[length[i]]++] = (unsigned short)i;
+    return true;
+}
+
+/* the next symbol, or -1 */
+int symbol(Reader *r, const Table *t)
+{
+    int code = 0, first = 0, index = 0;
+
+    for (int bits = 1; bits <= LONGEST; bits++)
+    {
+        code |= (int)get_bits(r, 1);
+        if (r->ended)
+            return -1;
+        if (code - first < t->count[bits])
+            return t->symbol[index + (code - first)];
+        index += t->count[bits];
+        first = (first + t->count[bits]) << 1;
+        code <<= 1;
+    }
+    return -1;
+}
+
+/* NULL, or what is wrong with the stream */
+const char *inflate(Reader *r, Text *out)
+{
+    char length[LITERALS + DISTANCES], few[19];
+    Table *literal = malloc(2 * sizeof(Table)), *distance = literal + 1;
+    bool last;
+
+    if (!literal)
+        return "no memory";
+    defer free(literal);
+    do
+    {
+        last = get_bits(r, 1) != 0;
+
+        unsigned kind = get_bits(r, 2);
+        size_t nl = LITERALS, nd = DISTANCES;
+
+        if (r->ended)
+            return "it ends too early";
+        if (kind == 3)
+            return "a block of no kind";
+        if (kind == 0)
+        {
+            r->bits = 0;
+            r->count = 0;
+
+            unsigned n = get_bits(r, 16);
+
+            if (get_bits(r, 16) != (n ^ 0xffff))
+                return r->ended ? "it ends too early"
+                    : "a plain block of a wrong size";
+            if (len(r->in) - r->at < n)
+                return "it ends too early";
+            for (unsigned i = 0; i < n; i++)
+                text_putc(out, r->in[r->at++]);
+            continue;
+        }
+        if (kind == 1)
+            fixed_lengths(length[..LITERALS], length[LITERALS..]);
+        else
+        {
+            size_t nfew, i = 0;
+
+            nl = get_bits(r, 5) + 257;
+            nd = get_bits(r, 5) + 1;
+            nfew = get_bits(r, 4) + 4;
+            if (nl > LITERALS - 2 || nd > DISTANCES)
+                return "too many codes";
+            memset(few, 0, sizeof few);
+            for (size_t k = 0; k < nfew; k++)
+                few[ORDER[k]] = (char)get_bits(r, 3);
+            if (!table_of(literal, few[..]))
+                return "lengths that no code has";
+            while (i < nl + nd)
+            {
+                int s = symbol(r, literal);
+                unsigned times = 1;
+                char what = (char)s;
+
+                if (s < 0)
+                    return r->ended ? "it ends too early"
+                        : "a code that is none";
+                if (s == 16)
+                {
+                    if (i == 0)
+                        return "a repetition of nothing";
+                    what = length[i - 1];
+                    times = 3 + get_bits(r, 2);
+                }
+                else if (s > 16)
+                {
+                    what = 0;
+                    times = s == 17 ? 3 + get_bits(r, 3) : 11 + get_bits(r, 7);
+                }
+                if (i + times > nl + nd)
+                    return "more lengths than codes";
+                while (times-- > 0)
+                    length[i++] = what;
+            }
+            if (length[END] == 0)
+                return "a block that cannot end";
+            memmove(length + LITERALS, length + nl, nd);
+        }
+        if (!table_of(literal, length[..nl])
+            || !table_of(distance, length[LITERALS..LITERALS + nd]))
+            return "lengths that no code has";
+        for (;;)
+        {
+            int s = symbol(r, literal);
+
+            if (s < 0)
+                return r->ended ? "it ends too early" : "a code that is none";
+            if (s < 256)
+            {
+                text_putc(out, (char)s);
+                continue;
+            }
+            if ((size_t)s == END)
+                break;
+            if (s > 285)
+                return "a length that is none";
+
+            unsigned n = LENGTH_BASE[s - 257] + get_bits(r, LENGTH_MORE[s - 257]);
+            int d = symbol(r, distance);
+
+            if (d < 0 || d >= (int)DISTANCES)
+                return r->ended ? "it ends too early"
+                    : "a distance that is none";
+
+            size_t back = DISTANCE_BASE[d] + get_bits(r, DISTANCE_MORE[d]);
+
+            if (r->ended)
+                return "it ends too early";
+            if (back > out->size)
+                return "a repetition from before the beginning";
+            for (; n > 0; n--)
+                text_putc(out, out->bytes[out->size - back]);
+        }
+    } while (!last);
+    return NULL;
+}
+
+/* -------------------------------------------------------------------- gzip */
+
+void pack(const char[] in, Text *out)
+{
+    const char head[] = { 0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 3 };
+    unsigned tail[2] = { crc_of(in), (unsigned)len(in) };
+
+    for (size_t i = 0; i < len(head); i++)
+        text_putc(out, head[i]);
+    deflate(in, out);
+    for (size_t i = 0; i < 8; i++)
+        text_putc(out, (char)(tail[i / 4] >> 8 * (i % 4)));
+}
+
+const char *unpack(const char[] in, Text *out)
+{
+    Reader r = { in };
+    const char *wrong;
+    unsigned flags;
+
+    if (get_bits(&r, 16) != 0x8b1f || get_bits(&r, 8) != 8)
+        return "it is not gzip's";
+    flags = get_bits(&r, 8);
+    get_bits(&r, 32);                 /* when it was made */
+    get_bits(&r, 16);                 /* how, and where */
+    if (flags & 4)                    /* something extra */
+        for (unsigned n = get_bits(&r, 16); n > 0 && !r.ended; n--)
+            get_bits(&r, 8);
+    for (unsigned bit = 8; bit <= 16; bit <<= 1)   /* a name, a comment */
+        while (flags & bit && !r.ended && get_bits(&r, 8) != 0)
+        {}
+    if (flags & 2)
+        get_bits(&r, 16);
+    if (r.ended)
+        return "it ends too early";
+    wrong = inflate(&r, out);
+    if (wrong)
+        return wrong;
+    r.bits = 0;
+    r.count = 0;
+    if (get_bits(&r, 32) != crc_of(text_slice(out)) && !r.ended)
+        return "the sum of its bytes is another";
+    if (get_bits(&r, 32) != (unsigned)out->size && !r.ended)
+        return "the number of its bytes is another";
+    return r.ended ? "it ends too early" : NULL;
+}
+
+/* ------------------------------------------------------------------ trials */
+
+/* made by zlib: a block with codes of its own and a name in the header, one
+ * with the fixed codes, and one of plain bytes */
+const char OWN_CODES[] = {
+    0x1f, 0x8b, 0x08, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x66, 0x6f,
+    0x78, 0x2e, 0x74, 0x78, 0x74, 0x00, 0x75, 0x90, 0x51, 0x6e, 0xc4, 0x20,
+    0x0c, 0x44, 0xff, 0x7b, 0x8a, 0x39, 0x40, 0x94, 0x03, 0xf4, 0xaf, 0x77,
+    0xd8, 0x0b, 0x40, 0xf0, 0x82, 0x9b, 0x00, 0x29, 0x38, 0xa5, 0xc9, 0xe9,
+    0x6b, 0x12, 0x55, 0xea, 0xae, 0xb4, 0x12, 0x48, 0x06, 0xdb, 0xcf, 0x33,
+    0xbe, 0x05, 0xc2, 0xd7, 0xc6, 0xd3, 0x0c, 0x5b, 0x72, 0x4b, 0xb8, 0xe7,
+    0x1f, 0x7c, 0x6e, 0x71, 0xad, 0xc8, 0xdf, 0x54, 0x20, 0x9a, 0x5e, 0xcc,
+    0xb1, 0xc3, 0x65, 0x3f, 0xc0, 0x24, 0xf7, 0xf0, 0xa3, 0x97, 0x2a, 0x52,
+    0x16, 0x44, 0x4e, 0x6e, 0xc4, 0x07, 0xaa, 0x14, 0x32, 0x11, 0xf9, 0x0e,
+    0x7f, 0xf0, 0x0a, 0x4b, 0x9e, 0x53, 0x45, 0x63, 0x09, 0x10, 0x4a, 0xb0,
+    0xbb, 0x68, 0x83, 0x04, 0x23, 0xa8, 0x66, 0x47, 0xeb, 0x01, 0xeb, 0xa9,
+    0x03, 0x7c, 0x47, 0xe5, 0x74, 0xd5, 0xda, 0x25, 0x4f, 0x73, 0xed, 0x18,
+    0x09, 0x85, 0x08, 0xb3, 0xe2, 0xeb, 0x35, 0x9f, 0x34, 0xba, 0x8a, 0x0c,
+    0xea, 0x16, 0xaf, 0x1a, 0xfa, 0x4f, 0x6e, 0x54, 0x08, 0xab, 0x99, 0x66,
+    0x72, 0x7f, 0x8a, 0xb9, 0x20, 0x6d, 0xd1, 0x52, 0x19, 0x71, 0x0b, 0xdc,
+    0xe7, 0x10, 0x9a, 0xa9, 0x88, 0xc6, 0xf5, 0x56, 0x1c, 0x0b, 0xdb, 0xe1,
+    0x34, 0xa2, 0x8f, 0x8e, 0x5b, 0x4b, 0xf6, 0x45, 0x8d, 0x9c, 0xc0, 0x94,
+    0x1b, 0xd4, 0x96, 0xce, 0x65, 0x79, 0x3f, 0xd3, 0x4f, 0x1b, 0x1b, 0x9e,
+    0xf6, 0x74, 0x0a, 0x7a, 0x6d, 0xa1, 0xa7, 0xbb, 0x74, 0x45, 0xf7, 0x50,
+    0x1d, 0x8d, 0x6f, 0xbf, 0x1b, 0xca, 0x6a, 0x07, 0x88, 0x01, 0x00, 0x00,
+};
+const char FIXED_CODES[] = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x2b, 0xce,
+    0x57, 0x28, 0xce, 0xc8, 0x2f, 0x2a, 0x51, 0x28, 0xc9, 0x48, 0x2c, 0x51,
+    0x48, 0xcb, 0xac, 0x48, 0x4d, 0x51, 0x48, 0xce, 0x4f, 0x49, 0x2d, 0x56,
+    0x48, 0xc9, 0xb7, 0x52, 0x48, 0x4c, 0x4a, 0x86, 0x23, 0x2e, 0x00, 0xb0,
+    0x3f, 0xad, 0x86, 0x2b, 0x00, 0x00, 0x00,
+};
+const char PLAIN[] = {
+    0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0x01, 0x0e,
+    0x00, 0xf1, 0xff, 0x6b, 0x65, 0x70, 0x74, 0x20, 0x61, 0x73, 0x20, 0x69,
+    0x74, 0x20, 0x69, 0x73, 0x0a, 0x34, 0xb9, 0x4e, 0xa2, 0x0e, 0x00, 0x00,
+    0x00,
+};
+
+void round_trip(const char *name, const char[] data)
+{
+    Text packed = { NULL }, again = { NULL };
+    const char *wrong;
+
+    defer text_free(&packed);
+    defer text_free(&again);
+    pack(data, &packed);
+    wrong = unpack(text_slice(&packed), &again);
+    printf("%-22s %7v %7v  %08x  %s\n", name, len(data), packed.size,
+           crc_of(data),
+           wrong ? wrong
+           : again.size == len(data)
+             && memcmp(again.bytes, data.ptr, len(data)) == 0 ? "the same again"
+           : "DIFFERENT");
+}
+
+void foreign(const char *name, const char[] stream)
+{
+    Text out = { NULL };
+    const char *wrong = unpack(stream, &out);
+
+    defer text_free(&out);
+    if (wrong)
+        printf("%s: %s\n", name, wrong);
+    else
+        printf("%s, %v bytes: %.*s", name, out.size,
+               (int)(out.size < 60 ? out.size : 60), out.bytes);
+    if (!wrong && out.size > 60)
+        printf("...\n");
+}
+
+/* Streams with an end missing, and with a bit turned over after the first
+ * `head` bytes, which say nothing about the data: all of them have to end in
+ * a message. */
+void damage(const char[] stream, size_t head)
+{
+    char *copy = malloc(len(stream));
+    size_t cut = 0, turned = 0, noticed = 0, filling = 0;
+    const char *wrong = NULL;
+
+    if (!copy)
+        return;
+    defer free(copy);
+    for (size_t n = 0; n < len(stream); n++)
+    {
+        Text out = { NULL };
+
+        if (unpack(stream[0..n], &out))
+            cut++;
+        text_free(&out);
+    }
+    printf("%v of %v shortened streams are refused\n", cut, len(stream));
+    for (size_t bit = 8 * head; bit < 8 * len(stream); bit++)
+    {
+        Text out = { NULL };
+
+        memcpy(copy, stream.ptr, len(stream));
+        copy[bit / 8] ^= (char)(1 << bit % 8);
+        turned++;
+        wrong = unpack(copy[0..len(stream)], &out);
+        if (wrong)
+            noticed++;
+        else if (bit / 8 == len(stream) - 9)
+            filling++;                /* the last byte of the blocks */
+        else
+            printf("bit %v of byte %v changes nothing\n", bit % 8, bit / 8);
+        text_free(&out);
+    }
+    printf("%v of %v streams with a bit turned over are refused", noticed,
+           turned);
+    if (filling)
+        printf(": the others differ in the %v bits that fill the last byte",
+               filling);
+    printf("\n");
+}
+
+int main(int argc, char **argv)
+{
+    Text in = { NULL }, out = { NULL }, made = { NULL };
+    const char *wrong = NULL;
+    unsigned seed = 1;
+
+    defer text_free(&in);
+    defer text_free(&out);
+    defer text_free(&made);
+    if (!read_all(stdin, &in))
+    {
+        perror("deflate");
+        return 1;
+    }
+    if (argc == 2 && (strcmp(argv[1], "-c") == 0 || strcmp(argv[1], "-d") == 0))
+    {
+        if (argv[1][1] == 'c')
+            pack(text_slice(&in), &out);
+        else
+            wrong = unpack(text_slice(&in), &out);
+        if (wrong)
+        {
+            fprintf(stderr, "deflate: %s\n", wrong);
+            return 1;
+        }
+        return fwrite(out.bytes, 1, out.size, stdout) == out.size ? 0 : 1;
+    }
+    if (argc != 1)
+    {
+        fprintf(stderr, "usage: deflate [-c | -d] <FILE\n");
+        return 2;
+    }
+
+    printf("%-22s %7s %7s  %-8s\n", "", "bytes", "packed", "sum");
+    round_trip("standard input", text_slice(&in));
+    round_trip("nothing", text_slice(&made));
+    round_trip("one byte", "x"[0..1]);
+    round_trip("a few bytes", "abcabcabcabcabc"[0..15]);
+    for (int i = 0; i < 100000; i++)
+        text_putc(&made, 0);
+    round_trip("zeros", text_slice(&made));
+    text_clear(&made);
+    for (int i = 0; i < 70000; i++)
+    {
+        seed = seed * 1664525 + 1013904223;
+        text_putc(&made, (char)(seed >> 24));
+    }
+    round_trip("bytes by chance", text_slice(&made));
+    text_clear(&made);
+    for (int i = 0; made.size < 150000; i++)
+    {
+        char line[40];
+        int n = snprintf(line, sizeof line, "%d squared is %v\n", i,
+                         (long)i * i);
+
+        for (int k = 0; k < n; k++)
+            text_putc(&made, line[k]);
+    }
+    round_trip("a table of squares", text_slice(&made));
+    text_clear(&made);
+    for (unsigned i = 0; i < 120000; i++)  /* few values, far repetitions */
+        text_putc(&made, (char)((i * i >> 7 ^ i >> 3) & 3)
+            + (char)(i % 40000 < 20 ? 'A' : 'a'));
+    round_trip("four letters", text_slice(&made));
+
+    printf("\n");
+    foreign("zlib's own codes", OWN_CODES[..]);
+    foreign("zlib's fixed codes", FIXED_CODES[..]);
+    foreign("zlib's plain bytes", PLAIN[..]);
+
+    printf("\n");
+    text_clear(&made);
+    for (int i = 0; i < 300; i++)
+        text_putc(&made,
+            (char)("in a hole in the ground "[i % 24] + (i % 7 == 0 ? 1 : 0)));
+    pack(text_slice(&made), &out);
+    damage(text_slice(&out), 10);
+    damage(OWN_CODES[..], 18);
+    return 0;
+}

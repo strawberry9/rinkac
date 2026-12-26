@@ -1,0 +1,17 @@
+// The digits of a number, counted and added up.
+import std;
+
+int main(void)
+{
+    long number = 9081726354, rest = number;
+    int count = 0, sum = 0;
+
+    do
+    {
+        sum += (int)(rest % 10);
+        rest /= 10;
+        count++;
+    } while (rest != 0);
+    printf("%v has %v digits, which add up to %v\n", number, count, sum);
+    return 0;
+}

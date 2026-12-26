@@ -1,0 +1,6 @@
+private.rkc:7:27: error: 'money::rounded' is not exported
+    printf("%v\n", money::rounded(250, 100));
+                          ^
+private/money.rkc:1:6: note: it is declared here; mark it 'export' to use it outside its module
+    long rounded(long a, long b)
+         ^

@@ -1,0 +1,121 @@
+/* std::posix::threads::keys - objects of which every thread has its own, made
+ * while the program runs
+ *
+ * thread_local is simpler where the program knows them before.  What a key
+ * adds is a function that is called at the end of each thread that has a
+ * value for it. */
+import std;
+import std::posix::threads::keys_end;
+
+export typedef unsigned pthread_key_t;
+
+export const int PTHREAD_KEYS_MAX = 1024, PTHREAD_DESTRUCTOR_ITERATIONS = 4;
+
+/* The number of a key goes up when it is made and when it is deleted, so it
+ * is odd while there is one, and a value from before has another number. */
+typedef struct
+{
+    unsigned number;
+    void (*end)(void *);
+} Key;
+Key keys[PTHREAD_KEYS_MAX];
+
+typedef struct
+{
+    unsigned number;
+    void *value;
+} Value;
+thread_local Value *values;           /* PTHREAD_KEYS_MAX, once it has one */
+
+/* A new key, for which every thread has NULL.  `end`, unless it is NULL, is
+ * called with what a thread has when that ends, if it isn't NULL. */
+export extern int pthread_key_create(pthread_key_t *to, void (*end)(void *))
+{
+    unsigned k, number;
+
+    for (k = 0; k < PTHREAD_KEYS_MAX; k++)
+    {
+        number = atomic_load(&keys[k].number);
+        if (number % 2 == 0
+            && atomic_compare_exchange_strong(&keys[k].number, &number,
+                                              number + 1))
+        {
+            atomic_store(&keys[k].end, end);
+            *to = k;
+            return 0;
+        }
+    }
+    return EAGAIN;
+}
+
+/* This calls no function for what the threads have. */
+export extern int pthread_key_delete(pthread_key_t k)
+{
+    unsigned number;
+
+    if (k >= PTHREAD_KEYS_MAX)
+        return EINVAL;
+    number = atomic_load(&keys[k].number);
+    return number % 2 && atomic_compare_exchange_strong(&keys[k].number,
+                                                        &number, number + 1)
+        ? 0 : EINVAL;
+}
+
+/* What this thread has for k, or NULL. */
+export extern void *pthread_getspecific(pthread_key_t k)
+{
+    if (!values || k >= PTHREAD_KEYS_MAX
+        || values[k].number != atomic_load(&keys[k].number))
+        return NULL;
+    return values[k].value;
+}
+
+export extern int pthread_setspecific(pthread_key_t k, const void *p)
+{
+    unsigned number = k < PTHREAD_KEYS_MAX ? atomic_load(&keys[k].number) : 0;
+
+    if (number % 2 == 0)
+        return EINVAL;
+    if (!values)
+    {
+        if (!p)
+            return 0;
+        values = calloc(PTHREAD_KEYS_MAX, sizeof(Value));
+        if (!values)
+            return ENOMEM;
+        atomic_store(&keys_end, end_values);
+    }
+    values[k].number = number;
+    values[k].value = (void *)p;
+    return 0;
+}
+
+/* The thread ends.  The functions may give it new values, and then they are
+ * called again, but not for ever. */
+void end_values(void)
+{
+    bool again = values != NULL;
+    void (*end)(void *);
+    void *p;
+    int i, k;
+
+    for (i = 0; again && i < PTHREAD_DESTRUCTOR_ITERATIONS; i++)
+    {
+        again = false;
+        for (k = 0; k < PTHREAD_KEYS_MAX; k++)
+        {
+            p = pthread_getspecific((unsigned)k);
+            if (!p)
+                continue;
+            values[k].value = NULL;
+            end = atomic_load(&keys[k].end);
+            if (end)
+            {
+                end(p);
+                again = true;
+            }
+        }
+    }
+    free(values);
+    values = NULL;
+}

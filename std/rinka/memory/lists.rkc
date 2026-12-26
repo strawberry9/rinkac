@@ -1,0 +1,68 @@
+/* std::rinka::memory::lists - memory that a program cannot go on without
+ *
+ * malloc and realloc return NULL when there is no memory, and a program that
+ * can do something about that asks them.  Most can only stop, and ask here:
+ * these functions return memory or do not return. */
+import std;
+
+void (*last_words)(void);
+
+/* Call f when there is no memory, before the program is stopped.  If f ends
+ * the program in its own way, such as with exit, that is how it ends. */
+export void at_no_memory(void (*f)(void))
+{
+    last_words = f;
+}
+
+export noreturn void no_memory(void)
+{
+    void (*f)(void) = last_words;
+
+    last_words = NULL;                /* it may need memory itself */
+    if (f)
+        f();
+    fputs("out of memory\n", stderr);
+    abort();
+}
+
+/* A new block of `size` bytes, which are zero. */
+export nodiscard void *need(size_t size)
+{
+    void *p = calloc(1, size ? size : 1);
+
+    if (!p)
+        no_memory();
+    return p;
+}
+
+/* The block with a new size, as realloc gives it. */
+export nodiscard void *resize(void *block, size_t size)
+{
+    void *p = realloc(block, size ? size : 1);
+
+    if (!p)
+        no_memory();
+    return p;
+}
+
+/* A list of n elements of `size` bytes each, with room for one more, which
+ * may move the list:
+ *
+ *     list = grow(list, n, sizeof list[0]);
+ *     list[n++] = element;
+ *
+ * The list is NULL while it is empty, and grows only here and by one element
+ * at a time; it may lose any number of them in between.  Its room is the next
+ * power of two, at least 8, so nothing else has to remember it.  free gives
+ * the list back. */
+export nodiscard void *grow(void *list, size_t n, size_t size)
+{
+    size_t room;
+
+    if (n >= 8 ? (n & (n - 1)) != 0 : n != 0)
+        return list;
+    room = n ? 2 * n : 8;
+    if (size && room > SIZE_MAX / size)
+        no_memory();
+    return resize(list, room * size);
+}

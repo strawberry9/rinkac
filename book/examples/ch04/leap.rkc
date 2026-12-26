@@ -1,0 +1,16 @@
+// A year is a leap year if 4 divides it, but not 100, unless 400 does.
+import std;
+
+int main(void)
+{
+    for (int year = 1896; year <= 2004; year += 4)
+    {
+        bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+
+        if (!leap)
+            printf("%v is no leap year\n", year);
+        else if (year % 100 == 0)
+            printf("%v is a leap year, by the rule of 400\n", year);
+    }
+    return 0;
+}

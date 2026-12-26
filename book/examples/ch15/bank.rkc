@@ -1,0 +1,60 @@
+// Transfers between accounts from several threads: no money is lost or made.
+import std;
+
+enum { ACCOUNTS = 5, THREADS = 4, TRANSFERS = 50000 };
+
+long balance[ACCOUNTS] = { 1000, 1000, 1000, 1000, 1000 };
+pthread_mutex_t lock;
+thread_local unsigned seed;
+int refused;
+
+// A sequence of numbers that each thread has for itself.
+unsigned next(void)
+{
+    seed = seed * 1103515245 + 12345;
+    return seed >> 16;
+}
+
+bool transfer(int from, int to, long amount)
+{
+    pthread_mutex_lock(&lock);
+    defer pthread_mutex_unlock(&lock);
+    if (balance[from] < amount)
+        return false;
+    balance[from] -= amount;
+    balance[to] += amount;
+    return true;
+}
+
+void *teller(void *number)
+{
+    seed = *(const unsigned *)number;
+    for (int i = 0; i < TRANSFERS; i++)
+    {
+        int from = (int)(next() % ACCOUNTS), to = (int)(next() % ACCOUNTS);
+
+        if (!transfer(from, to, next() % 300))
+            atomic_fetch_add(&refused, 1);
+    }
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t threads[THREADS];
+    unsigned numbers[THREADS];
+    long total = 0;
+
+    for (int i = 0; i < THREADS; i++)
+    {
+        numbers[i] = (unsigned)i + 1;
+        pthread_create(&threads[i], NULL, teller, &numbers[i]);
+    }
+    for (int i = 0; i < THREADS; i++)
+        pthread_join(threads[i], NULL);
+    for (int i = 0; i < ACCOUNTS; i++)
+        total += balance[i];
+    printf("%v transfers; were some refused? %v\n", THREADS * TRANSFERS, refused > 0 ? "yes" : "no");
+    printf("the bank still has %v\n", total);
+    return 0;
+}

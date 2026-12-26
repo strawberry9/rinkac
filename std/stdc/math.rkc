@@ -1,0 +1,168 @@
+/* std::stdc::math - mathematics
+ *
+ * Results are computed in x87 extended precision, whose 11 extra bits leave
+ * an error of a few thousandths of an ulp on top of the final rounding to
+ * double, or as an unevaluated sum of two doubles, h + l.  In the second case
+ * the error is known, and if it leaves the rounding in doubt the slow way
+ * decides.  The code assumes the default modes: round to nearest, x87
+ * precision control at 64 bits, exceptions masked. */
+import std;
+
+export module parts "math/parts.rkc";
+export module circular "math/circular.rkc";
+export module arcs "math/arcs.rkc";
+export module arcsines "math/arcsines.rkc";
+export module hyperbolic "math/hyperbolic.rkc";
+export module exponential "math/exponential.rkc";
+export module logarithms "math/logarithms.rkc";
+export module powers "math/powers.rkc";
+export module roots "math/roots.rkc";
+export module rounding "math/rounding.rkc";
+export module classes "math/classes.rkc";
+export module special "math/special.rkc";
+export module fused "math/fused.rkc";
+export module single "math/single.rkc";
+
+export import std::stdc::math::parts;
+export import std::stdc::math::circular;
+export import std::stdc::math::arcs;
+export import std::stdc::math::arcsines;
+export import std::stdc::math::hyperbolic;
+export import std::stdc::math::exponential;
+export import std::stdc::math::logarithms;
+export import std::stdc::math::powers;
+export import std::stdc::math::roots;
+export import std::stdc::math::rounding;
+export import std::stdc::math::classes;
+export import std::stdc::math::special;
+export import std::stdc::math::fused;
+export import std::stdc::math::single;
+
+export const double HUGE_VAL = __builtin_huge_val();
+
+/* in asm/ */
+export extern double sqrt(double x);
+export extern double fabs(double x);
+export extern double floor(double x);
+export extern double ceil(double x);
+export extern double fmod(double x, double y);
+
+/* ---- integers ---- */
+
+export typedef struct
+{
+    int quot, rem;
+} div_t;
+
+export typedef struct
+{
+    long quot, rem;
+} ldiv_t;
+
+export extern int abs(int n)
+{
+    return n < 0 ? -n : n;
+}
+export extern long labs(long n)
+{
+    return n < 0 ? -n : n;
+}
+export extern long llabs(long n)
+{
+    return labs(n);
+}
+
+export extern div_t div(int a, int b)
+{
+    div_t r;
+
+    r.quot = a / b;                   /* idiv truncates toward zero */
+    r.rem = a % b;
+    return r;
+}
+
+export extern ldiv_t ldiv(long a, long b)
+{
+    ldiv_t r;
+
+    r.quot = a / b;
+    r.rem = a % b;
+    return r;
+}
+
+/* C has these for long long, which is the same type as long here. */
+export typedef ldiv_t lldiv_t;
+
+export extern lldiv_t lldiv(long a, long b)
+{
+    return ldiv(a, b);
+}
+
+/* ---- shared by the submodules ---- */
+
+/* The bits of a double: sign, 11 exponent bits (bias 1023), 52 fraction
+ * bits. */
+typedef union
+{
+    double d;
+    unsigned long u;
+} Bits;
+
+const unsigned long SIGN_BIT = (unsigned long)1 << 63;
+const unsigned long FRACTION_MASK = ((unsigned long)1 << 52) - 1;
+
+const double SPLIT = 134217728.0;                  /* 2^27: halves the bits */
+const double SHIFTER = 6755399441055744.0;         /* 1.5 2^52: rounds */
+
+/* ln 2 / 128; the first part has few enough bits for exact products */
+const double STEP_HI = 23816355774.0 / 4398046511104.0;
+const double STEP_LO = 1.2655086083325438e-13;
+const double STEPS_PER_E = 184.6649652337873;
+
+/* pi / 2 */
+const double PI_2_HI = 1.5707963267948966;
+const double PI_2_LO = 6.123233995736766e-17;
+
+/* asm/sqrt.s; the square root of x >= 0.  The compiler replaces calls by an
+ * instruction, so that nothing has to be saved around them. */
+extern double __math_root(double x);
+
+/* asm/expl.s; the arguments of the first two must be below 2000 or so */
+extern f80 __math_expl(f80 x, f80 t); /* e^(x + t) */
+extern f80 __math_expm1l(f80 x);           /* e^x - 1 */
+extern f80 __math_exp2l(f80 x);            /* 2^x */
+
+/* asm/log2l.s; the argument has to be in the domain */
+extern f80 __math_log2l(f80 x);
+extern f80 __math_log1pl(f80 x);           /* ln(1 + x) */
+extern f80 __math_rootl(f80 x);            /* square root */
+
+/* asm/scalel.s */
+extern f80 __math_scalel(f80 x, int n);    /* x * 2^n */
+
+/* The result for an argument x outside the domain.  A NaN is not an error
+ * and is passed on.  The assembly code calls this and the next one. */
+extern double __math_invalid(double x)
+{
+    if (x != x)
+        return x;
+    errno = EDOM;
+    return (x - x) / (x - x);
+}
+
+extern double __math_erange(double result)
+{
+    errno = ERANGE;
+    return result;
+}
+
+/* Round a finite, nonzero exact result to double. */
+double narrow(f80 x)
+{
+    double r;
+
+    r = (double)x;
+    if (r == 0.0 || r == HUGE_VAL || r == -HUGE_VAL)
+        errno = ERANGE;
+    return r;
+}

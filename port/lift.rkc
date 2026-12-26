@@ -1,0 +1,1210 @@
+/* gcc's `({ ... })`, `typeof` and `a ?: b`, which RinkaC has not.
+ *
+ * The statements in `({ ... })` go in front of the statement that has it, with
+ * names of their own, and its value takes its place.  Where that would do
+ * something that C might not do, as behind `&&` or in a loop, an `if` goes
+ * with them.  What typeof means only the compiler knows: it is a structure
+ * typeof_N for now, and finish.rkc asks for the type of the object is_N. */
+import std;
+import names;
+import source;
+import macros;
+import declare;
+
+typedef struct
+{
+    Token *all;
+    int count;
+} List;
+
+typedef struct
+{
+    int number;
+    List list;
+    bool is_value;                    /* of the object that has the type */
+} Operand;
+
+int *places;                          /* the tokens of the unit to change */
+size_t place_count;
+int type_count;                       /* the last N of typeof_N */
+int first_type;                       /* of this function */
+Map used;                             /* the names in the function, */
+Map blocks;                           /* and those that only its blocks have */
+Map numbers;                          /* a name: the last number behind it */
+bool *is_own;                         /* tokens that name such an object */
+
+/* ---- tokens ---- */
+
+void put(List *l, const Token *x)
+{
+    l->all = grow(l->all, (size_t)l->count, sizeof(Token));
+    l->all[l->count++] = *x;
+}
+
+void put_all(List *l, List *from)
+{
+    for (int i = 0; i < from->count; i++)
+        put(l, &from->all[i]);
+    free(from->all);
+    *from = (List){ NULL };
+}
+
+void put_range(List *l, int from, int to)
+{
+    for (; from < to; from++)
+        put(l, &t[from]);
+}
+
+void put_new(List *l, int like, Kind kind, const char *space, const char *text)
+{
+    put(l, &(Token){ .kind = kind, .text = text, .space = space, .behind = "",
+                     .file = t[like].file, .line = t[like].line,
+                     .unit = t[like].unit });
+}
+
+void sign(List *l, int like, const char *space, const char *text)
+{
+    put_new(l, like, SIGN, space, text);
+}
+
+void word(List *l, int like, const char *space, const char *text)
+{
+    put_new(l, like, NAME, space, text);
+}
+
+/* The list begins on a line of its own. */
+void on_new_line(List *l)
+{
+    if (l->count && !strchr(l->all[0].space, '\n'))
+        l->all[0].space = joined("\n", l->all[0].space);
+}
+
+bool is_typeof(int i)
+{
+    return at(i, "typeof") || at(i, "__typeof__") || at(i, "__typeof");
+}
+
+bool is_block(int i)
+{
+    return at(i, "(") && at(i + 1, "{");
+}
+
+bool is_place(int i)
+{
+    return is_block(i) || (at(i, "?") && at(i + 1, ":"))
+        || (t[i].kind == NAME && t[i].hidden
+            && strncmp(t[i].text, "typeof_", 7) == 0);
+}
+
+/* Is there something to change? */
+bool has_place(int from, int to)
+{
+    size_t low = 0, high = place_count;
+
+    while (low < high)
+    {
+        size_t middle = (low + high) / 2;
+
+        if (places[middle] < from)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return low < place_count && places[low] < to;
+}
+
+void left_for_you(int i)
+{
+    const char *what = "a ({ ... }) in this place is left for you";
+    char line[24];
+
+    sprintf(line, ":%d", t[i].line);
+    report(t[i].file->path, t[i].line,
+           string_slice(joined(joined(what, t[i].file->path), line)), what);
+}
+
+/* ---- names ---- */
+
+/* A name for what is declared in a block, that means nothing else here. */
+const char *free_name(const char *old)
+{
+    const char[] core = string_slice(old);
+    const char *base;
+    int *number;
+
+    while (core.len > 1 && core[0] == '_')
+        core = core[1..];
+    while (core.len > 1 && core[core.len - 1] == '_')
+        core = core[..core.len - 1];
+    base = isdigit(core[0]) || core[0] == '_' ? "value" : copy(core);
+    number = map_add(&numbers, string_slice(base), sizeof *number);
+    for (;; (*number)++)
+    {
+        char digits[12];
+        const char *name;
+
+        sprintf(digits, "%d", *number + 1);
+        name = *number ? joined(base, digits) : base;
+        if (map_find(&used, string_slice(name)) || is_reserved(name)
+            || is_c_word(name) || is_operation(name)
+            || map_find(&typedefs, string_slice(name)))
+            continue;
+        if (map_find(&blocks, string_slice(name)) && strcmp(name, old) != 0)
+            continue;
+        (*number)++;
+        return name;
+    }
+}
+
+void rename(List *l, const char *from, const char *to)
+{
+    for (int i = 0; i < l->count; i++)
+    {
+        const Token *before = i ? &l->all[i - 1] : NULL;
+
+        if (l->all[i].kind != NAME || l->all[i].is_named || strcmp(l->all[i].text, from) != 0
+            || (before && (is(before, ".") || is(before, "->")
+                           || is(before, "struct") || is(before, "union")
+                           || is(before, "enum") || is(before, "goto"))))
+            continue;
+        l->all[i].text = to;
+        l->all[i].is_named = true;
+    }
+}
+
+/* ---- expressions ---- */
+
+/* The first of the signs between from and to that is not in brackets. */
+int find(int from, int to, const char *const *signs)
+{
+    for (int i = from; i < to;)
+    {
+        for (int k = 0; signs[k]; k++)
+            if (at(i, signs[k]))
+                return i;
+        i = at(i, "(") || at(i, "[") || at(i, "{") ? close(i) : i + 1;
+    }
+    return -1;
+}
+
+const char *const COMMA[] = { ",", NULL };
+const char *const QUESTION[] = { "?", NULL };
+const char *const OR[] = { "||", NULL };
+const char *const AND[] = { "&&", NULL };
+const char *const ASSIGNMENT[] = {
+    "=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", NULL
+};
+
+/* `typeof_N is_N = VALUE;`, which finish.rkc takes away again */
+void put_question(List *before, int like, int number, List *value)
+{
+    char digits[12];
+
+    sprintf(digits, "%d", number);
+    word(before, like, "\n", joined("typeof_", digits));
+    word(before, like, " ", joined("is_", digits));
+    sign(before, like, " ", "=");
+    for (int i = 0; i < value->count; i++)
+    {
+        Token x = value->all[i];
+
+        if (*x.space || !i)
+            x.space = " ";
+        put(before, &x);
+    }
+    sign(before, like, "", ";");
+}
+
+int new_type(void)
+{
+    char digits[12];
+
+    sprintf(digits, "%d", ++type_count);
+    map_add(&typedefs, string_slice(joined("typeof_", digits)), 0);
+    return type_count;
+}
+
+const char *type_name(int number)
+{
+    char name[24];
+
+    sprintf(name, "typeof_%d", number);
+    return copy(string_slice(name));
+}
+
+/* name = VALUE; */
+void assign(List *l, int like, const char *name, List *value)
+{
+    word(l, like, "\n", name);
+    sign(l, like, " ", "=");
+    if (value->count)
+        value->all[0].space = " ";
+    put_all(l, value);
+    sign(l, like, "", ";");
+}
+
+void statement_of(List *l, int like, List *value)
+{
+    if (!value->count)
+        return;
+    value->all[0].space = "\n";
+    put_all(l, value);
+    sign(l, like, "", ";");
+}
+
+/* if (VALUE), or with `is_not` if (!(VALUE)) */
+void put_if(List *l, int like, bool is_not, List *value)
+{
+    word(l, like, "\n", "if");
+    sign(l, like, " ", "(");
+    if (is_not)
+    {
+        sign(l, like, "", "!");
+        sign(l, like, "", "(");
+    }
+    if (value->count)
+        value->all[0].space = "";
+    put_all(l, value);
+    if (is_not)
+        sign(l, like, "", ")");
+    sign(l, like, "", ")");
+}
+
+/* The names of the objects that the declaration at k declares. */
+void names_in(int k, const char ***names, size_t *count)
+{
+    Specs s = read_specs(k, false);
+
+    for (int n = s.end; !s.is_extern && !at(n, ";"); n++)
+    {
+        Declarator d = read_declarator(n);
+
+        if (d.name >= 0)
+        {
+            *names = grow(*names, *count, sizeof **names);
+            (*names)[(*count)++] = t[d.name].text;
+        }
+        n = end_of_part(d.end);
+        if (!at(n, ","))
+            break;
+    }
+}
+
+/* Does the value at i need no parentheses, as all of an argument, a condition
+ * or what is assigned? */
+bool is_whole(int i)
+{
+    int end = close(i);
+
+    if (i < 1 || (!at(end, ")") && !at(end, ",") && !at(end, ";")
+                  && !at(end, "]") && !at(end, "}")))
+        return false;
+    return at(i - 1, "(") || at(i - 1, ",") || at(i - 1, "=")
+        || at(i - 1, "[") || at(i - 1, "return") || at(i - 1, "{");
+}
+
+/* The value of `({ ... })` at i, whose statements go to `before`. */
+void lift(int i, List *before, List *out, bool is_unused)
+{
+    int k = i + 2, end = close(i + 1) - 1;
+    List block = { NULL }, value = { NULL };
+    const char **names = NULL;
+    size_t name_count = 0;
+
+    while (k < end)
+    {
+        int next = end_of_statement(k);
+        List one = { NULL };
+
+        if (is_declaration(k))
+        {
+            names_in(k, &names, &name_count);
+        }
+        else if (next >= end && is_expression(k))
+        {
+            expression(k, next - 1, &block, &value, false, is_unused);
+            break;
+        }
+        statement(k, &one, false);
+        on_new_line(&one);
+        put_all(&block, &one);
+        k = next;
+    }
+    for (size_t n = 0; n < name_count; n++)
+    {
+        const char *name = free_name(names[n]);
+
+        rename(&block, names[n], name);
+        rename(&value, names[n], name);
+    }
+    free(names);
+    put_all(before, &block);
+    if (value.count > 1 && !is_unused
+        && (!is_whole(i) || has_comma(&value)))
+    {
+        value.all[0].space = "";
+        sign(out, i, t[i].space, "(");
+        put_all(out, &value);
+        sign(out, i, "", ")");
+    }
+    else if (value.count)
+    {
+        value.all[0].space = t[i].space;
+        put_all(out, &value);
+    }
+}
+
+bool has_comma(const List *l)
+{
+    int level = 0;
+
+    for (int i = 0; i < l->count; i++)
+    {
+        const Token *x = &l->all[i];
+
+        level += is(x, "(") || is(x, "[") || is(x, "{");
+        level -= is(x, ")") || is(x, "]") || is(x, "}");
+        if (level == 0 && is(x, ","))
+            return true;
+    }
+    return false;
+}
+
+/* c ? x : y, where x or y has statements that only one case may do */
+void choose(int from, int question, int colon, int to, List *before, List *out,
+            bool is_unused)
+{
+    List condition = { NULL };
+    int number = 0;
+    const char *name = NULL;
+    bool ask_second = question + 2 == colon && t[question + 1].kind != NAME;
+
+    expression(from, question, before, &condition, false, false);
+    if (!is_unused)
+    {
+        number = new_type();
+        name = free_name("value");
+        word(before, from, "\n", type_name(number));
+        word(before, from, " ", name);
+        sign(before, from, "", ";");
+    }
+    put_if(before, from, false, &condition);
+    for (int second = 0; second < 2; second++)
+    {
+        int start = second ? colon + 1 : question + 1;
+        int end = second ? to : colon;
+        List inner = { NULL }, value = { NULL };
+
+        if (second)
+            word(before, from, "\n", "else");
+        sign(before, from, "\n", "{");
+        expression(start, end, &inner, &value, false, is_unused);
+        put_all(before, &inner);
+        if (is_unused)
+            statement_of(before, from, &value);
+        else
+        {
+            if (ask_second == (second == 1))
+                put_question(before, from, number, &value);
+            assign(before, from, name, &value);
+        }
+        sign(before, from, "\n", "}");
+    }
+    if (!is_unused)
+        word(out, from, t[from].space, name);
+}
+
+/* a && b or a || b, where b has statements */
+void choose_right(int from, int at_sign, int to, List *before, List *out,
+                  bool is_unused)
+{
+    bool is_or = at(at_sign, "||");
+    List left = { NULL }, right = { NULL }, inner = { NULL };
+    const char *name = NULL;
+
+    expression(from, at_sign, before, &left, false, false);
+    if (!is_unused)
+    {
+        List it = { NULL };
+
+        name = free_name("holds");
+        word(before, from, "\n", "_Bool");
+        if (left.count)
+            left.all[0].space = "";
+        assign(before, from, name, &left);
+        before->all[before->count - 1].space = "";
+        word(&it, from, "", name);
+        if (is_or)
+        {
+            word(before, from, "\n", "if");
+            sign(before, from, " ", "(");
+            sign(before, from, "", "!");
+            put_all(before, &it);
+            sign(before, from, "", ")");
+        }
+        else
+            put_if(before, from, false, &it);
+    }
+    else
+        put_if(before, from, is_or, &left);
+    sign(before, from, "\n", "{");
+    expression(at_sign + 1, to, &inner, &right, false, is_unused);
+    put_all(before, &inner);
+    if (is_unused)
+        statement_of(before, from, &right);
+    else
+    {
+        assign(before, from, name, &right);
+        word(out, from, t[from].space, name);
+    }
+    sign(before, from, "\n", "}");
+}
+
+/* Can it be read twice, because it changes nothing and is short? */
+bool is_simple(int from, int to)
+{
+    for (int i = from; i < to; i++)
+        if (at(i, "(") || at(i, "++") || at(i, "--") || at(i, "="))
+            return false;
+    return to - from < 8;
+}
+
+/* a ?: b */
+void choose_self(int from, int question, int to, List *before, List *out)
+{
+    if (from == question)
+        give_up(t[from].file, t[from].line, "a value is missing before ?");
+    if (is_simple(from, question))
+    {
+        put_range(out, from, question + 1);
+        t_space(out, " ");
+        put_range(out, from, question);
+        out->all[out->count - (question - from)].space = " ";
+    }
+    else
+    {
+        List value = { NULL };
+        int number = new_type();
+        const char *name = free_name("value");
+
+        expression(from, question, before, &value, false, false);
+        put_question(before, from, number, &value);
+        word(before, from, "\n", type_name(number));
+        assign(before, from, name, &value);
+        word(out, from, t[from].space, name);
+        sign(out, from, " ", "?");
+        word(out, from, " ", name);
+    }
+    sign(out, from, " ", ":");
+    if (has_block(question + 2, to))
+        left_for_you(question);
+    expression(question + 2, to, before, out, false, false);
+}
+
+/* The space of the last token. */
+void t_space(List *l, const char *space)
+{
+    l->all[l->count - 1].space = space;
+}
+
+/* Are there statements in it? */
+bool has_block(int from, int to)
+{
+    for (int i = from; has_place(i, to); i++)
+        if (is_block(i))
+            return true;
+    return false;
+}
+
+/* The expression without what is not RinkaC.  In a list, commas separate. */
+void expression(int from, int to, List *before, List *out, bool is_list,
+                bool is_unused)
+{
+    int k;
+
+    if (!has_place(from, to))
+    {
+        put_range(out, from, to);
+        return;
+    }
+    k = find(from, to, COMMA);
+    if (k >= 0)
+    {
+        if (is_list || !has_block(k + 1, to))
+            expression(from, k, before, out, is_list, false);
+        else
+        {
+            /* what is in front of the comma comes first */
+            List first = { NULL };
+
+            expression(from, k, before, &first, false, true);
+            statement_of(before, from, &first);
+            expression(k + 1, to, before, out, false, is_unused);
+            return;
+        }
+        put(out, &t[k]);
+        expression(k + 1, to, before, out, is_list, is_unused);
+        return;
+    }
+    k = find(from, to, ASSIGNMENT);
+    if (k >= 0)
+    {
+        expression(from, k, before, out, false, false);
+        put(out, &t[k]);
+        expression(k + 1, to, before, out, false, false);
+        return;
+    }
+    k = find(from, to, QUESTION);
+    if (k >= 0)
+    {
+        int colon = k + 1, level = 0;
+
+        if (at(k + 1, ":"))
+        {
+            choose_self(from, k, to, before, out);
+            return;
+        }
+        while (colon < to && (level || !at(colon, ":")))
+        {
+            level += at(colon, "?") - at(colon, ":");
+            colon = at(colon, "(") || at(colon, "[") || at(colon, "{")
+                ? close(colon) : colon + 1;
+        }
+        if (has_block(k + 1, to))
+        {
+            choose(from, k, colon, to, before, out, is_unused);
+            return;
+        }
+        expression(from, k, before, out, false, false);
+        put(out, &t[k]);
+        expression(k + 1, colon, before, out, false, false);
+        if (colon < to)
+            put(out, &t[colon]);
+        expression(colon + 1, to, before, out, false, false);
+        return;
+    }
+    for (int i = 0; i < 2; i++)
+    {
+        int last = -1;
+
+        for (k = from; (k = find(k, to, i ? AND : OR)) >= 0; k++)
+            last = k;
+        if (last < 0)
+            continue;
+        if (has_block(last + 1, to))
+        {
+            choose_right(from, last, to, before, out, is_unused);
+            return;
+        }
+        expression(from, last, before, out, false, false);
+        put(out, &t[last]);
+        expression(last + 1, to, before, out, false, false);
+        return;
+    }
+    for (int i = from; i < to;)
+    {
+        int end;
+
+        if (is_block(i))
+        {
+            lift(i, before, out, is_unused && i == from && close(i) == to);
+            i = close(i);
+            continue;
+        }
+        if (at(i, "(") || at(i, "[") || at(i, "{"))
+        {
+            bool is_call = at(i, "{")
+                || (at(i, "(") && i > from
+                    && (t[i - 1].kind == NAME || at(i - 1, "]")
+                        || at(i - 1, ")")));
+
+            end = close(i);
+            put(out, &t[i]);
+            expression(i + 1, end - 1, before, out, is_call, false);
+            put(out, &t[end - 1]);
+            i = end;
+            continue;
+        }
+        if (is_place(i))
+        {
+            Operand *o = (Operand *)t[i].hidden;
+
+            if (!o->is_value)
+                put_question(before, i, o->number, &o->list);
+            put(out, &t[i]);
+            t_hidden(out);
+            i++;
+            continue;
+        }
+        put(out, &t[i++]);
+    }
+}
+
+void t_hidden(List *l)
+{
+    l->all[l->count - 1].hidden = NULL;
+}
+
+/* ---- statements ---- */
+
+bool is_label(int i)
+{
+    return t[i].kind == NAME && at(i + 1, ":") && !at(i, "default");
+}
+
+/* Behind the ':' of a case. */
+int end_of_case(int i)
+{
+    int level = 0;
+
+    for (; t[i].kind != END && !at(i, ";"); i++)
+    {
+        if (at(i, ":") && level-- == 0)
+            return i + 1;
+        level += at(i, "?");
+    }
+    return i;
+}
+
+int end_of_statement(int i)
+{
+    int end;
+
+    if (t[i].kind == END)
+        return i;
+    if (t[i].kind == DEFINE)
+        return i + 1;
+    if (at(i, "{"))
+        return close(i);
+    if (at(i, "if"))
+    {
+        end = end_of_statement(close(i + 1));
+        return at(end, "else") ? end_of_statement(end + 1) : end;
+    }
+    if (at(i, "while") || at(i, "for") || at(i, "switch"))
+        return end_of_statement(close(i + 1));
+    if (at(i, "do"))
+    {
+        end = end_of_statement(i + 1);
+        if (t[end].kind == END)
+            return end;
+        end = close(end + 1);
+        return end + at(end, ";");
+    }
+    if (at(i, "case") || at(i, "default") || is_label(i))
+    {
+        end = end_of_case(i);
+        return at(end, "}") ? end : end_of_statement(end);
+    }
+    end = i;
+    while (t[end].kind != END && !at(end, ";") && !at(end, "}"))
+        end = at(end, "(") || at(end, "[") || at(end, "{") ? close(end)
+            : end + 1;
+    /* a bracket that closes nothing is one, too */
+    return end + (at(end, ";") || end == i);
+}
+
+bool is_declaration(int i)
+{
+    Specs s;
+    Declarator d;
+
+    if (!starts(i))
+        return false;
+    s = read_specs(i, false);
+    if (!s.found)
+        return false;
+    if (at(s.end, ";"))
+        return true;
+    d = read_declarator(s.end);
+    return d.name >= 0 && (at(d.end, ";") || at(d.end, ",") || at(d.end, "="));
+}
+
+bool is_expression(int i)
+{
+    const char *const WORDS[] = {
+        "{", "if", "while", "for", "switch", "do", "case", "default", "return",
+        "goto", "break", "continue", ";"
+    };
+
+    for (int k = 0; k < len(WORDS); k++)
+        if (at(i, WORDS[k]))
+            return false;
+    return t[i].kind != DEFINE && !is_label(i) && !is_declaration(i);
+}
+
+/* A statement and what goes in front of it.  Is it part of another one, both
+ * need braces. */
+void put_both(List *out, int like, List *before, List *it, bool is_part)
+{
+    bool braces = is_part && (before->count || !it->count);
+
+    if (before->count && it->count)
+    {
+        before->all[0].space = it->all[0].space;
+        it->all[0].space = "\n";
+    }
+    if (braces)
+        sign(out, like, "\n", "{");
+    if (braces && before->count)
+        on_new_line(before);
+    put_all(out, before);
+    put_all(out, it);
+    if (braces)
+        sign(out, like, "\n", "}");
+}
+
+/* The type of an object is that of its value, which is behind the `=`. */
+void put_value(List *before, int like, const Operand *o, const List *object)
+{
+    int start = 0;
+
+    while (start < object->count && !is(&object->all[start], "="))
+        start++;
+    if (start < object->count)
+        put_question(before, like, o->number,
+                     &(List){ object->all + start + 1,
+                              object->count - start - 1 });
+}
+
+void declaration(int i, List *before, List *out)
+{
+    Specs s = read_specs(i, false);
+    bool first = true;
+    int k = s.end;
+    const Operand *asked = NULL;
+
+    for (int n = i; n < s.end; n++)
+        if (is_place(n) && ((const Operand *)t[n].hidden)->is_value)
+            asked = t[n].hidden;
+    expression(i, s.end, before, out, true, false);
+    for (;; k++)
+    {
+        Declarator d = read_declarator(k);
+        int end = end_of_part(d.end);
+        List inner = { NULL }, one = { NULL };
+
+        expression(k, end, &inner, &one, true, false);
+        if (inner.count && !first)
+        {
+            /* it can need the objects before it */
+            t_space(out, "");
+            out->all[out->count - 1].text = ";";
+            put_all(before, out);
+            put_all(before, &inner);
+            for (int n = i; n < s.end; n++)
+            {
+                put(out, &t[n]);
+                t_hidden(out);
+            }
+            out->all[0].space = "\n";
+        }
+        else
+            put_all(before, &inner);
+        if (asked)
+            put_value(before, i, asked, &one);
+        asked = NULL;
+        put_all(out, &one);
+        first = false;
+        k = end;
+        put(out, &t[k]);
+        if (!at(k, ","))
+            return;
+    }
+}
+
+/* `if (!(CONDITION)) break;` at the start of a loop */
+void put_exit(List *out, int like, List *before, List *condition)
+{
+    put_all(out, before);
+    put_if(out, like, true, condition);
+    word(out, like, "\n", "break");
+    sign(out, like, "", ";");
+}
+
+/* The statement at i without its own braces. */
+void contents(int i, List *out)
+{
+    int end = close(i) - 1;
+
+    if (!at(i, "{"))
+        statement(i, out, false);
+    else
+    {
+        for (i++; i < end;)
+            i = statement(i, out, false);
+        if (strchr(t[end].space, '/'))
+            sign(out, end, t[end].space, ";");
+    }
+}
+
+/* Write the statement at i, and return its end. */
+int statement(int i, List *out, bool is_part)
+{
+    int end = end_of_statement(i), head, k;
+    List before = { NULL }, it = { NULL }, condition = { NULL };
+
+    if (!has_place(i, end))
+    {
+        put_range(out, i, end);
+        return end;
+    }
+    if (at(i, "{"))
+    {
+        put(out, &t[i]);
+        for (k = i + 1; k < end - 1;)
+            k = statement(k, out, false);
+        put(out, &t[end - 1]);
+        return end;
+    }
+    if (at(i, "case") || at(i, "default") || is_label(i))
+    {
+        k = end_of_case(i);
+        put_range(out, i, k);
+        if (k < end)
+            statement(k, out, !is_declaration(k));
+        return end;
+    }
+    if (at(i, "if") || at(i, "switch"))
+    {
+        head = close(i + 1);
+        expression(i + 2, head - 1, &before, &condition, false, false);
+        put_range(&it, i, i + 2);
+        put_all(&it, &condition);
+        put(&it, &t[head - 1]);
+        k = statement(head, &it, true);
+        if (at(i, "if") && at(k, "else"))
+        {
+            put(&it, &t[k]);
+            statement(k + 1, &it, true);
+        }
+        put_both(out, i, &before, &it, is_part);
+        return end;
+    }
+    if (at(i, "while"))
+    {
+        head = close(i + 1);
+        expression(i + 2, head - 1, &before, &condition, false, false);
+        put_range(out, i, i + 2);
+        if (before.count)
+        {
+            put_new(out, i, NUMBER, "", "1");
+            put(out, &t[head - 1]);
+            sign(out, i, "\n", "{");
+            put_exit(out, i, &before, &condition);
+            contents(head, out);
+            sign(out, i, "\n", "}");
+            return end;
+        }
+        put_all(out, &condition);
+        put(out, &t[head - 1]);
+        statement(head, out, true);
+        return end;
+    }
+    if (at(i, "for"))
+    {
+        int first = i + 2, second, third;
+        List inner = { NULL };
+
+        head = close(i + 1);
+        second = end_of_statement(first);
+        third = end_of_statement(second);
+        put_range(&it, i, i + 2);
+        if (is_declaration(first))
+            declaration(first, &before, &it);
+        else
+        {
+            expression(first, second - 1, &before, &it, false, true);
+            put(&it, &t[second - 1]);
+        }
+        expression(second, third - 1, &inner, &condition, false, false);
+        if (!inner.count)
+            put_all(&it, &condition);
+        put(&it, &t[third - 1]);
+        if (has_block(third, head - 1))
+            left_for_you(third);
+        put_range(&it, third, head);
+        if (inner.count)
+        {
+            sign(&it, i, "\n", "{");
+            put_exit(&it, i, &inner, &condition);
+            contents(head, &it);
+            sign(&it, i, "\n", "}");
+        }
+        else
+            statement(head, &it, true);
+        put_both(out, i, &before, &it, is_part);
+        return end;
+    }
+    if (at(i, "do"))
+    {
+        int body = end_of_statement(i + 1);
+        bool goes_on = false;
+
+        head = close(body + 1);
+        expression(body + 2, head - 1, &before, &condition, false, false);
+        for (k = i + 1; k < body; k++)
+            goes_on |= at(k, "continue");
+        put(out, &t[i]);
+        if (before.count && !goes_on)
+        {
+            sign(out, i, "\n", "{");
+            contents(i + 1, out);
+            put_exit(out, i, &before, &condition);
+            sign(out, i, "\n", "}");
+            put_range(out, body, body + 2);
+            put_new(out, i, NUMBER, "", "1");
+        }
+        else
+        {
+            if (before.count)
+                left_for_you(body);
+            statement(i + 1, out, true);
+            put_range(out, body, before.count ? head - 1 : body + 2);
+            if (!before.count)
+                put_all(out, &condition);
+        }
+        put_range(out, head - 1, end);
+        return end;
+    }
+    if (is_declaration(i))
+        declaration(i, &before, &it);
+    else
+    {
+        bool gives = at(i, "return");
+        int start = i + gives;
+
+        /* nobody needs the value */
+        if (at(start, "(") && at(start + 1, "void") && at(start + 2, ")")
+            && is_block(start + 3) && close(start + 3) == end - 1)
+            start += 3;
+        if (!gives && is_block(start) && close(start) == end - 1)
+        {
+            int stop = close(start + 1) - 1;
+
+            sign(out, i, t[i].space, "{");
+            for (k = start + 2; k < stop;)
+            {
+                List one = { NULL };
+
+                k = statement(k, &one, false);
+                on_new_line(&one);
+                put_all(out, &one);
+            }
+            sign(out, i, "\n", "}");
+            return end;
+        }
+        expression(start, end - 1, &before, &it, false, !gives);
+        if (gives)
+        {
+            List whole = { NULL };
+
+            put(&whole, &t[i]);
+            if (it.count && !*it.all[0].space)
+                it.all[0].space = " ";
+            put_all(&whole, &it);
+            it = whole;
+        }
+        if (it.count)
+            put(&it, &t[end - 1]);
+    }
+    put_both(out, i, &before, &it, is_part);
+    return end;
+}
+
+/* ---- units ---- */
+
+/* Is it `typeof(X) NAME = X`?  from and to are those of X. */
+bool is_of_value(int from, int to)
+{
+    int i = to + 3, end;
+
+    if (t[to + 1].kind != NAME || !at(to + 2, "="))
+        return false;
+    end = end_of_part(i);
+    if (end - i == to - from + 2 && at(i, "(") && close(i) == end)
+    {
+        i++;
+        end--;
+    }
+    if (end - i != to - from)
+        return false;
+    for (; from < to; from++, i++)
+        if (t[i].kind != t[from].kind || strcmp(t[i].text, t[from].text) != 0)
+            return false;
+    return true;
+}
+
+/* typeof of a type is that type, and of anything else typeof_N.  What is
+ * written is never longer than what was read, so that it is done in place. */
+bool name_types(Unit *u)
+{
+    Token *all = u->tokens;
+    int count = 0;
+    bool found = false;
+
+    for (int i = 0; i < u->count; i++)
+    {
+        int end;
+        Token x = t[i];
+
+        found |= is_block(i) || (at(i, "?") && at(i + 1, ":"));
+        if (!is_typeof(i) || !at(i + 1, "("))
+        {
+            all[count++] = x;
+            continue;
+        }
+        end = close(i + 1);
+        if (starts(i + 2) || is_type_name(&t[i + 2]))
+        {
+            for (int k = i + 2; k < end - 1; k++)
+            {
+                const char *space = k == i + 2 ? x.space : t[k].space;
+
+                all[count] = t[k];
+                all[count++].space = space;
+            }
+        }
+        else
+        {
+            Operand *o = need(sizeof *o);
+
+            o->number = new_type();
+            o->is_value = is_of_value(i + 2, end - 1);
+            for (int k = i + 2; !o->is_value && k < end - 1; k++)
+                if (is_block(k) || is_typeof(k))
+                {
+                    left_for_you(k);
+                    break;
+                }
+            for (int k = i + 2; k < end - 1; k++)
+                put(&o->list, &t[k]);
+            x.text = type_name(o->number);
+            x.hidden = o;
+            all[count++] = x;
+            found = true;
+        }
+        i = end - 1;
+    }
+    u->count = count;
+    return found;
+}
+
+/* What the names in the function stand for. */
+void look_at_names(int body, int end)
+{
+    map_free(&used);
+    map_free(&blocks);
+    map_free(&numbers);
+    for (int i = body; i < end; i++)
+        is_own[i] = false;
+    for (int i = body; i < end; i++)
+    {
+        const char **names = NULL;
+        size_t count = 0;
+
+        if (!is_block(i))
+            continue;
+        for (int k = i + 2, stop = close(i + 1) - 1; k < stop;
+             k = end_of_statement(k))
+            if (is_declaration(k))
+                names_in(k, &names, &count);
+        for (int k = i + 2, stop = close(i + 1) - 1; count && k < stop; k++)
+            for (size_t n = 0; t[k].kind == NAME && n < count; n++)
+                is_own[k] |= strcmp(t[k].text, names[n]) == 0;
+        free(names);
+    }
+    for (int i = body; i < end; i++)
+    {
+        if (t[i].kind != NAME)
+            continue;
+        map_add(is_own[i] ? &blocks : &used, string_slice(t[i].text), 0);
+        if (!is_place(i))
+            continue;
+        const List *l = &((const Operand *)t[i].hidden)->list;
+
+        for (int k = 0; k < l->count; k++)
+            if (l->all[k].kind == NAME
+                && !map_find(&blocks, string_slice(l->all[k].text)))
+                map_add(&used, string_slice(l->all[k].text), 0);
+    }
+}
+
+/* The types that are asked for, behind the function that needs them. */
+void put_types(List *out, int like, int first, int last)
+{
+    for (; first <= last; first++)
+    {
+        word(out, like, first_type == first ? "\n\n" : "\n", "typedef");
+        word(out, like, " ", "struct");
+        sign(out, like, " ", "{");
+        word(out, like, " ", "char");
+        word(out, like, " ", "unknown");
+        sign(out, like, "", ";");
+        sign(out, like, " ", "}");
+        word(out, like, " ", type_name(first));
+        sign(out, like, "", ";");
+    }
+}
+
+void lift_unit(Unit *u)
+{
+    List all = { NULL };
+    int named = type_count, asked;
+    bool found;
+
+    select(u);
+    found = name_types(u);
+    if (!found)
+        return;
+    is_own = need((size_t)u->count + 1);
+    place_count = 0;
+    for (int i = 0; i < u->count; i++)
+    {
+        if (is_place(i))
+        {
+            places = grow(places, place_count, sizeof places[0]);
+            places[place_count++] = i;
+        }
+    }
+    for (int i = 0; t[i].kind != END;)
+    {
+        int body, end = end_of_item(i, &body);
+
+        if (end <= i)
+            end = i + 1;
+        if (body < 0 || !has_place(body, end))
+        {
+            put_range(&all, i, end);
+            i = end;
+            continue;
+        }
+        look_at_names(body, end);
+        asked = type_count;
+        put_range(&all, i, body);
+        statement(body, &all, false);
+        first_type = named + 1;
+        for (int k = body; k < end; k++)
+            if (is_place(k) && t[k].kind == NAME)
+            {
+                named = ((const Operand *)t[k].hidden)->number;
+                put_types(&all, i, named, named);
+            }
+        first_type = asked + 1;
+        put_types(&all, i, asked + 1, type_count);
+        i = end;
+    }
+    for (int i = all.count ? u->count - 1 : 0; i < u->count; i++)
+        put(&all, &t[i]);
+    free(is_own);
+    free(u->tokens);
+    u->tokens = all.all;
+    u->count = all.count;
+}
+
+/* Take what only gcc has out of all functions. */
+export void lift_all(void)
+{
+    for (Unit *u = units; u; u = u->next)
+        lift_unit(u);
+}

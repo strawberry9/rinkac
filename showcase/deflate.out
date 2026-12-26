@@ -1,0 +1,19 @@
+                         bytes  packed  sum     
+standard input            1560     744  5a37a5a1  the same again
+nothing                      0      20  00000000  the same again
+one byte                     1      21  8cdc1683  the same again
+a few bytes                 15      24  d3278ca3  the same again
+zeros                   100000     131  d411957d  the same again
+bytes by chance          70000   70033  d2e9e010  the same again
+a table of squares      150014   41591  c37ed257  the same again
+four letters            120000     624  a0b522f7  the same again
+
+zlib's own codes, 392 bytes: The quick brown fox jumps over the lazy dog, and the lazy do...
+zlib's fixed codes, 43 bytes: so short that fixed codes do: abcabcabcabc
+zlib's plain bytes, 14 bytes: kept as it is
+
+111 of 111 shortened streams are refused
+803 of 808 streams with a bit turned over are refused: the others differ in the 5 bits that fill the last byte
+240 of 240 shortened streams are refused
+1776 of 1776 streams with a bit turned over are refused
+[exit 0]

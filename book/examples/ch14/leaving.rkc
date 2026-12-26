@@ -1,0 +1,32 @@
+// What happens on the way out.
+import std;
+
+void goodbye(void)
+{
+    printf("goodbye\n");
+}
+
+void save(void)
+{
+    printf("saving the settings\n");
+}
+
+void work(int step)
+{
+    defer printf("step %v is tidied up\n", step);
+    if (step == 2)
+    {
+        printf("step 2 cannot go on\n");
+        exit(1);
+    }
+    printf("step %v is done\n", step);
+}
+
+int main(void)
+{
+    atexit(goodbye);
+    atexit(save);
+    for (int step = 1; step <= 3; step++)
+        work(step);
+    return 0;
+}

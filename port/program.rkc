@@ -1,0 +1,733 @@
+/* Which modules the program gets, what is in them, and what they need of each
+ * other. */
+import std;
+import names;
+import source;
+import macros;
+import declare;
+
+export typedef struct Module Module;
+export struct Module
+{
+    const char *name;
+    const char *path;            /* of its file */
+    const Unit *parts[2];      /* the header, the C file */
+    int part_count;
+    bool is_root;              /* it has a main */
+    Module *starts;            /* it only calls the main of this */
+    Map symbols;               /* a Symbol for each */
+    Map imports;               /* paths of modules */
+    Module *next;
+};
+
+export typedef struct Symbol Symbol;
+export struct Symbol
+{
+    const char *name;
+    Module *home;
+    const Unit *unit;
+    int at;                    /* the token that defines it */
+    bool is_defined, is_function, is_object, is_static;
+    bool has_value;            /* an object with an initializer */
+    bool is_exported;
+    Symbol *same;              /* of another module with this name */
+};
+
+export Module *modules;
+export bool is_single;                /* all goes into one file */
+export bool keeps_names;              /* for C code that uses them */
+export Map declared;                  /* tags that have a body somewhere */
+export Map function_types;            /* typedefs of functions */
+export Map function_words;            /* the Given of any declaration */
+export Map known_types;               /* typedefs of what RinkaC calls so,
+                                       * as `typedef _Bool bool;` */
+export Map comments;                  /* function: what a header says of it */
+Map symbols;                          /* name: Symbol *, of all modules */
+export Map link_names;                /* function: its name for the linker */
+
+void put_text(Map *m, const char *key, const char *value)
+{
+    const char **place = map_add(m, string_slice(key), sizeof value);
+
+    if (!*place)
+        *place = value;
+}
+
+export const char *text_in(const Map *m, const char *key)
+{
+    const char **place = map_find(m, string_slice(key));
+
+    return place ? *place : NULL;
+}
+
+/* Tags have names of their own, so their symbols have some that nothing else
+ * can have. */
+export const char *tag_key(const char *tag)
+{
+    return joined("struct ", tag);
+}
+
+/* What the tag is called here. */
+export const char *tag_name(const char *tag)
+{
+    return is_reserved(tag) ? joined(tag, "_") : tag;
+}
+
+/* ---- before all else: types, tags, enumerations, formats ---- */
+
+void read_typedef(int i)
+{
+    Specs s = read_specs(i, true);
+    int k = s.end;
+
+    do
+    {
+        Declarator d = read_declarator(k + (k != s.end));
+
+        if (d.name < 0)
+            break;
+        map_add(&typedefs, string_slice(t[d.name].text), 0);
+        if (is_function(&d))
+            map_add(&function_types, string_slice(t[d.name].text), 0);
+        if (d.count == 0 && s.type)
+        {
+            const char *name = basic_type(s.type);
+
+            if (strcmp(name ? name : s.type, t[d.name].text) == 0)
+                map_add(&known_types, string_slice(t[d.name].text), 0);
+        }
+        k = d.end;
+    } while (at(k, ","));
+}
+
+void read_enumerators(int i)
+{
+    int end = close(i) - 1;
+
+    for (i++; i < end; i = end_of_part(i) + 1)
+        if (t[i].kind == NAME)
+            map_add(&enumerators, string_slice(t[i].text), 0);
+}
+
+bool is_print(const Token *x)
+{
+    return is(x, "vprintf") || is(x, "vfprintf") || is(x, "vsprintf")
+        || is(x, "vsnprintf") || is(x, "vdprintf") || is(x, "vsyslog")
+        || is(x, "vasprintf");
+}
+
+/* A function that gives its last parameter before the `...` at i to vprintf. */
+void read_format(int i)
+{
+    int open = i, level = 0, which = 0, name = -1;
+
+    for (; open > 0; open--)
+    {
+        if (at(open, ")"))
+            level++;
+        else if (at(open, "(") && level-- == 0)
+            break;
+        else if (at(open, ",") && level == 0)
+            which++;
+    }
+    if (open < 1 || !at(i + 1, ")") || !at(i + 2, "{")
+        || t[open - 1].kind != NAME || !at(i - 1, ",")
+        || t[i - 2].kind != NAME || !at(i - 3, "*"))
+        return;
+    name = i - 2;
+    for (int k = i + 2, end = close(i + 2); k < end; k++)
+        if (is_print(&t[k]) && at(k + 1, "("))
+            for (int a = k + 2, stop = close(k + 1); a < stop; a++)
+                if (is(&t[a], t[name].text))
+                {
+                    int *place = map_add(&formats,
+                                         string_slice(t[open - 1].text),
+                                         sizeof *place);
+
+                    *place = which - 1;
+                    return;
+                }
+}
+
+/* A function whose format is made at run time somewhere cannot have it
+ * checked, nor one that is used through a pointer. */
+void check_format_use(int i)
+{
+    const int *format = map_find(&formats, string_slice(t[i].text));
+    const Macro *m;
+    int k = i + 2, end;
+
+    if (!format || (i && is_print(&t[i - 1])))
+        return;
+    if (at(i + 1, "("))
+    {
+        end = close(i + 1);
+        if (starts(k) || at(end, "{") || (i && t[i - 1].kind == NAME
+                                          && !at(i - 1, "return")
+                                          && !at(i - 1, "else")
+                                          && !at(i - 1, "do")))
+            return;                   /* its declaration */
+        for (int which = *format; which > 0 && k < end; which--)
+            k = end_of_part(k) + 1;
+        m = t[k].kind == DEFINE ? t[k].macro : NULL;
+        if (t[k].kind == STRING || m)
+            return;
+    }
+    map_remove(&formats, string_slice(t[i].text));
+}
+
+/* A function or object that has another name for the linker, by asm("NAME"),
+ * has that name. */
+void read_link_name(int i)
+{
+    int name = i - 1, level = 0;
+    const char *text = t[i + 2].text;
+    size_t n = strlen(text);
+
+    if (at(name, ")"))
+    {
+        for (; name > 0; name--)
+        {
+            level += at(name, ")") - at(name, "(");
+            if (level == 0)
+                break;
+        }
+        name--;
+    }
+    if (name < 0 || t[name].kind != NAME || is_c_word(t[name].text) || n < 3
+        || strspn(text + 1, "abcdefghijklmnopqrstuvwxyz"
+                  "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789") != n - 2)
+        return;
+    put_text(&link_names, t[name].text, copy(text[1..n - 1]));
+}
+
+/* What has to be known of all files before any of them is read again. */
+export void look_ahead(void)
+{
+    for (int pass = 0; pass < 2; pass++)
+        for (Unit *u = units; u; u = u->next)
+        {
+            select(u);
+            for (int i = 0; i < u->count; i++)
+            {
+                if (pass == 0 && at(i, "typedef"))
+                    read_typedef(i);
+                if (pass == 0)
+                    continue;
+                if (at(i, "enum")
+                    && (at(i + 1, "{") || at(i + 2, "{")))
+                    read_enumerators(i + 1 + !at(i + 1, "{"));
+                if ((at(i, "__asm__") || at(i, "asm")) && i
+                    && at(i + 1, "(") && t[i + 2].kind == STRING
+                    && at(i + 3, ")"))
+                    read_link_name(i);
+                if (at(i, "...") && i > 2)
+                    read_format(i);
+                if (t[i].kind == NAME && second)
+                    check_format_use(i);
+                if (is_record(i) && t[i + 1].kind == NAME
+                    && at(i + 2, "{"))
+                    map_add(&declared, string_slice(t[i + 1].text), 0);
+            }
+        }
+}
+
+/* ---- what each module has ---- */
+
+Symbol *new_symbol(Module *m, const Unit *u, const char *name, int where)
+{
+    Symbol *s = map_add(&m->symbols, string_slice(name), sizeof *s);
+    Symbol **all;
+
+    if (u->file->is_header && !is_single)
+        s->is_exported = true;
+    if (s->name)
+        return s;
+    *s = (Symbol){ .name = name, .home = m, .unit = u, .at = where,
+                   .is_exported = s->is_exported };
+    all = map_add(&symbols, string_slice(name), sizeof s);
+    while (*all)
+        all = &(*all)->same;
+    *all = s;
+    return s;
+}
+
+export Symbol *symbol_in(const Module *m, const char *name)
+{
+    return map_find(&m->symbols, string_slice(name));
+}
+
+void read_records(Module *m, const Unit *u, int from, int to)
+{
+    for (int i = from; i < to; i++)
+        if (is_record(i))
+        {
+            int body = i + 1 + (t[i + 1].kind == NAME);
+
+            if (!at(body, "{"))
+                continue;
+            if (t[i + 1].kind == NAME)
+                new_symbol(m, u, tag_key(t[i + 1].text), i);
+            if (at(i, "enum"))
+                for (int k = body + 1, end = close(body) - 1; k < end;
+                     k = end_of_part(k) + 1)
+                    if (t[k].kind == NAME)
+                        new_symbol(m, u, t[k].text, k);
+        }
+}
+
+/* Does the comment of the file itself stand in front of the item? */
+export bool is_top(const Unit *u, int i)
+{
+    return i == 0 && strchr(u->file->tokens[0].space, '/');
+}
+
+export bool is_assertion(int i)
+{
+    return at(i, "_Static_assert") || at(i, "static_assert");
+}
+
+/* What headers declare without defining it, with the first module that does.
+ * Whoever defines it exports it; if nobody does, that module declares it. */
+Map wanted;
+
+void read_item(Module *m, const Unit *u, int i, int end, int body)
+{
+    Specs s = read_specs(i, true);
+    int k = s.end;
+
+    if (is_assertion(i))
+        return;
+    read_records(m, u, i, body >= 0 ? body : end);
+    if (at(k, ";"))
+        return;
+    for (;; k++)
+    {
+        Declarator d = read_declarator(k);
+        const char *name;
+        Symbol *symbol;
+        bool has_value = at(d.end, "=");
+
+        if (d.name < 0)
+            return;
+        name = t[d.name].text;
+        if (is_function(&d) && !s.is_typedef)
+        {
+            Given *g = map_add(&function_words, string_slice(name), sizeof *g);
+
+            g->never_returns |= s.given.never_returns || d.given.never_returns;
+            g->is_needed |= s.given.is_needed || d.given.is_needed;
+        }
+        if (s.is_typedef)
+            new_symbol(m, u, name, d.name);
+        else if (is_function(&d) ? body < 0
+                 : s.is_extern && !has_value)
+        {
+            if (u->file->is_header && !is_single)
+            {
+                Module **home = map_add(&wanted, string_slice(name),
+                                        sizeof home);
+
+                if (!*home)
+                    *home = m;
+            }
+            if (!is_top(u, i) && is_function(&d) && !text_in(&comments, name))
+            {
+                const char *space = t[i].space, *rest = without_comment(space);
+                size_t n = strlen(rest);
+
+                if (strlen(space) > n)
+                    put_text(&comments, name, space + n);
+            }
+        }
+        else
+        {
+            symbol = new_symbol(m, u, name, d.name);
+            if (!symbol->is_defined || (has_value && !symbol->has_value))
+                symbol->at = d.name;
+            symbol->unit = u;
+            symbol->is_defined = true;
+            symbol->has_value |= has_value;
+            symbol->is_function = is_function(&d);
+            symbol->is_object = !symbol->is_function;
+            symbol->is_static |= s.is_static;
+        }
+        if (body >= 0)
+            return;                   /* behind it are other items */
+        k = end_of_part(d.end);
+        if (!at(k, ","))
+            return;
+    }
+}
+
+/* Is there `extern "C" {`? */
+export bool is_linkage(int i)
+{
+    return at(i, "extern") && t[i + 1].kind == STRING && at(i + 2, "{");
+}
+
+void read_unit(Module *m, const Unit *u)
+{
+    int i = 0, body;
+
+    select(u);
+    while (t[i].kind != END)
+    {
+        int end;
+
+        if (t[i].kind == DEFINE)
+        {
+            if (constant(t[i].macro))
+                new_symbol(m, u, t[i].text, i);
+            i++;
+            continue;
+        }
+        if (at(i, ";") || at(i, "}"))
+        {
+            i++;
+            continue;
+        }
+        if (is_linkage(i))
+        {
+            i += 3;
+            continue;
+        }
+        end = end_of_item(i, &body);
+        read_item(m, u, i, end, body);
+        i = end;
+    }
+}
+
+export Symbol *defined(const char *name)
+{
+    Symbol **first = map_find(&symbols, string_slice(name));
+
+    for (Symbol *s = first ? *first : NULL; s; s = s->same)
+        if (s->is_defined && !s->is_static)
+            return s;
+    for (Symbol *s = first ? *first : NULL; s; s = s->same)
+        if (s->is_defined)
+            return s;
+    return NULL;
+}
+
+/* Does the file include the other, or something that does? */
+bool includes(const File *from, const File *other, Map *seen)
+{
+    if (from == other)
+        return true;
+    if (map_find(seen, string_slice(from->path)))
+        return false;
+    map_add(seen, string_slice(from->path), 0);
+    for (MapItem *i = map_first(&from->includes); i; i = map_next(i))
+        if (includes(*(File * *)i->value, other, seen))
+            return true;
+    return false;
+}
+
+/* What the name means in the unit, if it is of another module. */
+export Symbol *meaning(const Module *m, const Unit *u, const char *name)
+{
+    Symbol **first = map_find(&symbols, string_slice(name));
+    Symbol *found = NULL;
+
+    if (!first || symbol_in(m, name))
+        return NULL;
+    for (Symbol *s = *first; s; s = s->same)
+        if (!s->unit->file->is_header)
+        {
+            if (!found && !s->is_static && strcmp(name, "main") != 0)
+                found = s;
+        }
+        else if (!(*first)->same)
+            return s;
+        else
+        {
+            Map seen = { 0 };
+            bool is_seen = includes(u->file, s->unit->file, &seen);
+
+            map_free(&seen);
+            if (is_seen)
+                return s;
+        }
+    return found;
+}
+
+/* Do several modules that are imported have the name? */
+export bool is_ambiguous(const Module *m, const char *name)
+{
+    Symbol **first = map_find(&symbols, string_slice(name));
+    int n = 0;
+
+    for (Symbol *s = first ? *first : NULL; s; s = s->same)
+        n += s->is_exported
+            && map_find(&m->imports, string_slice(s->home->name));
+    return n > 1;
+}
+
+bool is_elsewhere(const Module *m, const char *name)
+{
+    Module **home = map_find(&wanted, string_slice(name));
+
+    return defined(name) || (home && *home != m);
+}
+
+/* Is the item only a declaration of what is defined somewhere in the
+ * program, or that std has? */
+export bool is_dropped(const Module *m, int i, int body)
+{
+    Specs s = read_specs(i, true);
+    int k = s.end;
+
+    if (body >= 0 || s.is_typedef || at(k, ";") || s.body >= 0)
+        return false;
+    for (;; k++)
+    {
+        Declarator d = read_declarator(k);
+
+        if (d.name < 0
+            || !(is_function(&d) || (s.is_extern && !at(d.end, "="))
+                 || (s.type && !d.count
+                     && map_find(&function_types, string_slice(s.type)))))
+            return false;
+        /* `char *getenv();` is the declaration of a function of the library
+         * in the C of old */
+        if (!is_elsewhere(m, t[d.name].text) && !at(d.name, "errno")
+            && !(is_function(&d) && d.parts[0].from == d.parts[0].to))
+            return false;
+        k = end_of_part(d.end);
+        if (!at(k, ","))
+            return true;
+    }
+}
+
+/* The variables that the function at i declares. */
+void find_locals(int i, int body, int end, Map *locals)
+{
+    Specs s = read_specs(i, true);
+    Declarator d = read_declarator(s.end);
+
+    if (is_function(&d))
+        for (int k = d.parts[0].from; k < d.parts[0].to; k = end_of_part(k) + 1)
+        {
+            Declarator p = read_declarator(read_specs(k, true).end);
+
+            if (p.name >= 0)
+                map_add(locals, string_slice(t[p.name].text), 0);
+        }
+    for (int k = body + 1; k < end; k++)
+        if ((at(k - 1, ";") || at(k - 1, "{") || at(k - 1, "}")
+             || (at(k - 1, "(") && at(k - 2, "for"))) && starts(k))
+        {
+            s = read_specs(k, false);
+            if (s.is_extern)
+                continue;
+            for (int n = s.end;;)
+            {
+                Declarator v = read_declarator(n);
+
+                if (v.name < 0 || is_function(&v))
+                    break;
+                map_add(locals, string_slice(t[v.name].text), 0);
+                n = end_of_part(v.end);
+                if (!at(n, ","))
+                    break;
+                n++;
+            }
+        }
+}
+
+void use(Module *m, const Unit *u, const char *name)
+{
+    Symbol *s = meaning(m, u, name);
+
+    if (!s)
+        return;
+    s->is_exported = true;
+    map_add(&m->imports, string_slice(s->home->name), 0);
+}
+
+void find_uses(Module *m, const Unit *u)
+{
+    int i = 0, body;
+
+    select(u);
+    while (t[i].kind != END)
+    {
+        int end = i + 1;
+        Map locals = { 0 };
+
+        if (t[i].kind != DEFINE && !at(i, ";") && !at(i, "}")
+            && !is_linkage(i))
+        {
+            end = end_of_item(i, &body);
+            if (is_dropped(m, i, body))
+            {
+                i = end;
+                continue;
+            }
+            if (body >= 0)
+                find_locals(i, body, end, &locals);
+        }
+        for (; i < end; i++)
+        {
+            if (t[i].kind == DEFINE && constant(t[i].macro))
+            {
+                const Macro *macro = t[i].macro;
+
+                for (int k = 0; k < macro->value_size; k++)
+                    if (macro->value[k].kind == NAME)
+                        use(m, u, macro->value[k].text);
+            }
+            if (t[i].kind != NAME || (i && (at(i - 1, ".") || at(i - 1, "->"))))
+                continue;
+            if (i && is_record(i - 1))
+                use(m, u, tag_key(t[i].text));
+            else if (!map_find(&locals, string_slice(t[i].text)))
+                use(m, u, t[i].text);
+        }
+        map_free(&locals);
+    }
+}
+
+const char *module_name(const char *file)
+{
+    char *name = arena_strdup(&memory, file);
+
+    for (char *p = name; *p; p++)
+        if (!isalnum(*p) && *p != '_')
+            *p = '_';
+    if (isdigit(name[0]))
+        return joined("m", name);
+    return name;
+}
+
+Module *new_module(const char *path)
+{
+    Module *m = need(sizeof *m), **end;
+
+    m->name = module_name(path);
+    m->path = path;
+    for (end = &modules; *end; end = &(*end)->next) {}
+    *end = m;
+    return m;
+}
+
+/* Nothing can import a file that is compiled.  If what is in the file of a
+ * main is used elsewhere, it becomes a module, and a file `start` calls it. */
+void add_start(Module *root)
+{
+    Module *start, **end;
+
+    root->is_root = false;
+    symbol_in(root, "main")->is_exported = true;
+    start = need(sizeof *start);
+    start->name = start->path = "start";
+    start->starts = root;
+    start->is_root = true;
+    for (end = &modules; *end; end = &(*end)->next)
+        if (strcmp((*end)->path, start->path) == 0)
+        {
+            start->path = joined(start->path, "_");
+            end = &modules;
+        }
+    map_add(&start->imports, string_slice(root->name), 0);
+    *end = start;
+}
+
+bool is_imported(const Module *used)
+{
+    for (Module *m = modules; m; m = m->next)
+        if (map_find(&m->imports, string_slice(used->name)))
+            return true;
+    return false;
+}
+
+/* Is there a function main in it? */
+bool has_main(const Unit *u)
+{
+    for (int i = 1; !u->file->is_header && i + 1 < u->count; i++)
+        if (is(&u->tokens[i], "main") && is(&u->tokens[i + 1], "(")
+            && (is_basic(&u->tokens[i - 1]) || is(&u->tokens[i - 1], "void")
+                || u->tokens[i].first))
+            return true;
+    return false;
+}
+
+/* The path without `.c` that the module of the unit has. */
+const char *module_path(const Unit *u)
+{
+    for (const Unit *x = units; x && !is_single && u->file->is_header;
+         x = x->next)
+        if (x != u && strcmp(x->file->name, u->file->name) == 0 && has_main(x))
+            return joined(u->file->name, "_h");
+    return u->file->name;
+}
+
+/* Divide the units into modules: a header goes to the C file that has its
+ * name, if that is not the one that is compiled. */
+export void divide(void)
+{
+    for (Unit *u = units; u; u = u->next)
+    {
+        Module *m = NULL;
+        const char *path = module_path(u);
+
+        for (Module *x = modules; x; x = x->next)
+            if (is_single || strcmp(x->path, path) == 0)
+                m = x;
+        if (!m)
+            m = new_module(path);
+        if (is_single)
+            continue;
+        if (m->part_count == len(m->parts))
+            give_up(u->file, 1, "there are several files of this name");
+        m->parts[m->part_count++] = u;
+        if (m->part_count == 2 && u->file->is_header)
+        {
+            m->parts[1] = m->parts[0];
+            m->parts[0] = u;
+        }
+    }
+    for (Module *m = modules; m; m = m->next)
+        if (is_single)
+            for (Unit *u = units; u; u = u->next)
+                read_unit(m, u);
+        else
+            for (int i = 0; i < m->part_count; i++)
+                read_unit(m, m->parts[i]);
+    for (MapItem *i = map_first(&wanted); i; i = map_next(i))
+        if (!defined(i->key.ptr) && !is_single)
+        {
+            Module *home = *(Module * *)i->value;
+
+            new_symbol(home, home->parts[0], i->key.ptr, 0);
+        }
+    for (Module *m = modules; m; m = m->next)
+    {
+        const Symbol *main = symbol_in(m, "main");
+
+        m->is_root = main && main->is_function && main->is_defined;
+    }
+    if (is_single)
+        return;
+    for (Module *m = modules; m; m = m->next)
+        while (defined(m->name) || map_find(&typedefs, string_slice(m->name))
+               || map_find(&symbols, string_slice(m->name))
+               || is_reserved(m->name) || is_operation(m->name)
+               || is_c_word(m->name))
+            m->name = joined(m->name, "_");
+    for (MapItem *i = map_first(&wanted); i; i = map_next(i))
+    {
+        Symbol *s = defined(i->key.ptr);
+
+        if (s)
+            s->is_exported = true;
+    }
+    for (Module *m = modules; m; m = m->next)
+        for (int i = 0; i < m->part_count; i++)
+            find_uses(m, m->parts[i]);
+    for (Module *m = modules; m; m = m->next)
+        if (m->is_root && !m->starts && is_imported(m))
+            add_start(m);
+}

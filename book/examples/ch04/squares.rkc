@@ -1,0 +1,15 @@
+// A table of squares and cubes, and a sum that skips every other number.
+import std;
+
+int main(void)
+{
+    int sum = 0;
+
+    printf("%4s %6s %6s\n", "n", "n*n", "n*n*n");
+    for (int n = 1; n <= 5; n++)
+        printf("%4d %6d %6d\n", n, n * n, n * n * n);
+    for (int n = 2; n <= 100; n += 2)
+        sum += n;
+    printf("The even numbers up to 100 add up to %v.\n", sum);
+    return 0;
+}

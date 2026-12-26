@@ -1,0 +1,54 @@
+/* std::runtime::names - what %v prints for a constant of an enumeration
+ *
+ * The compiler calls this, also in programs that are linked with glibc, so
+ * nothing here may need more of std than what C has too. */
+import std;
+
+/* The table has n constants, each a value of 4 bytes and a name.  Returns the
+ * name of the first with this value.  If there is none, writes the number to
+ * out, which has room for 12 characters. */
+export const char *enum_text(char *out, int value, const char *table, int n)
+{
+    int v;
+    unsigned left = value < 0 ? 0u - (unsigned)value : (unsigned)value;
+    char *p = out + 12;
+
+    for (; n > 0; n--)
+    {
+        memcpy(&v, table, sizeof v);
+        if (v == value)
+            return table + sizeof v;
+        table += sizeof v + strlen(table + sizeof v) + 1;
+    }
+    *--p = 0;
+    do
+    {
+        *--p = (char)('0' + left % 10);
+        left /= 10;
+    } while (left);
+    if (value < 0)
+        *--p = '-';
+    return p;
+}
+
+/* The digits of n in this base, with a minus sign if it is_signed and
+ * negative.  out has room for 130 characters. */
+export const char *wide_text(char *out, unsigned __int128 n, int base, int is_signed,
+                    int capital)
+{
+    const char *digits = capital ? "0123456789ABCDEF" : "0123456789abcdef";
+    bool minus = is_signed && n >> 127 != 0;
+    char *p = out + 130;
+
+    if (minus)
+        n = -n;
+    *--p = 0;
+    do
+    {
+        *--p = digits[(unsigned)(n % (unsigned)base)];
+        n /= (unsigned)base;
+    } while (n != 0);
+    if (minus)
+        *--p = '-';
+    return p;
+}

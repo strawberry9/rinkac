@@ -1,0 +1,9 @@
+import std;
+
+module money "private/money.rkc";
+
+int main(void)
+{
+    printf("%v\n", money::rounded(250, 100));
+    return 0;
+}

@@ -1,0 +1,13 @@
+import std;
+
+int main(void)
+{
+    int count = 0, total = 0;
+
+    while (count < 5)
+    {
+        total = total + count;
+    }
+    printf("%v\n", total);
+    return 0;
+}

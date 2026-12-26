@@ -1,0 +1,85 @@
+/* Text that is joined, and tables of names. */
+import std;
+
+export const char *join(const char *a, const char *b)
+{
+    Text t = { NULL };
+
+    text_printf(&t, "%s%s", a, b);
+    return t.bytes;
+}
+
+/* ---- tables ---- */
+
+typedef struct Entry Entry;
+struct Entry
+{
+    const char *name;
+    void *value;
+    Entry *next;
+};
+
+export typedef struct
+{
+    Entry *rows[4096];
+} Table;
+
+Entry **row_of(Table *t, const char *name)
+{
+    unsigned hash = 0;
+
+    for (; *name; name++)
+        hash = hash * 31 + *name;
+    return &t->rows[(hash ^ hash >> 12) % len(t->rows)];
+}
+
+export void *find(Table *t, const char *name)
+{
+    for (Entry *e = *row_of(t, name); e; e = e->next)
+        if (strcmp(e->name, name) == 0)
+            return e->value;
+    return NULL;
+}
+
+/* The newest value of a name counts. */
+export void put(Table *t, const char *name, void *value)
+{
+    Entry **row = row_of(t, name);
+    Entry *e = need(sizeof(Entry));
+
+    *e = (Entry){ name, value, *row };
+    *row = e;
+}
+
+const char *const KEYWORDS[] = {
+    "auto", "break", "case", "char", "const", "continue", "default", "do",
+    "double", "else", "enum", "extern", "float", "for", "goto", "if", "int",
+    "long", "register", "return", "short", "signed", "sizeof", "static",
+    "struct", "switch", "typedef", "union", "unsigned", "void", "volatile",
+    "while", "bool", "true", "false", "static_assert", "defer", "unittest",
+    "fallthrough", "alignas", "restrict", "asm", "thread_local", "noreturn",
+    "nodiscard", "export", "import", "module",
+};
+
+/* not keywords, but an item cannot have these names */
+const char *const OPERATIONS[] = {
+    "alignof", "offsetof", "len", "here", "assert", "errno", "NULL", "std",
+    "va_start", "va_arg", "va_end", "va_copy", "f80", "packed",
+};
+
+export bool is_keyword(const char *name)
+{
+    for (int i = 0; i < (int)len(KEYWORDS); i++)
+        if (strcmp(name, KEYWORDS[i]) == 0)
+            return true;
+    return false;
+}
+
+/* Can no item have this name? */
+export bool is_taken(const char *name)
+{
+    for (int i = 0; i < (int)len(OPERATIONS); i++)
+        if (strcmp(name, OPERATIONS[i]) == 0)
+            return true;
+    return is_keyword(name);
+}

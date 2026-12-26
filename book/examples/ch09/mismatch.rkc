@@ -1,0 +1,11 @@
+import std;
+
+int main(void)
+{
+    long population = 8100000000;
+    double share = 0.178;
+
+    printf("%d people, %d of them here\n", population, share);
+    printf("%s\n");
+    return 0;
+}

@@ -1,0 +1,23 @@
+// A file written and read in one call each.
+import std;
+
+int main(void)
+{
+    const char *const NAME = "/tmp/rinkac-book-verse.txt";
+    Text file = { NULL };
+    const char[] rest, line;
+    int number = 0;
+
+    if (!write_file(NAME, "The moving finger writes;\nand, having writ,\nmoves on.\n")
+        || !read_file(NAME, &file))
+    {
+        fprintf(stderr, "%s: %s\n", NAME, strerror(errno));
+        return 1;
+    }
+    rest = text_slice(&file);
+    while (next_line(&rest, &line))
+        printf("%v: %v (%v characters)\n", ++number, line, len(line));
+    text_free(&file);
+    remove(NAME);
+    return 0;
+}

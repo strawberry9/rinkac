@@ -1,0 +1,46 @@
+// A shape is a circle or a rectangle or a triangle.
+import std;
+
+typedef enum { CIRCLE, RECTANGLE, TRIANGLE } Kind;
+
+typedef struct
+{
+    Kind kind;
+    union
+    {
+        double radius;                           // of a circle
+        struct { double width, height; };       // of a rectangle
+        struct { double a, b, c; };             // the sides of a triangle
+    };
+} Shape;
+
+double area(const Shape *s)
+{
+    switch (s->kind)
+    {
+    case CIRCLE:
+        return M_PI * s->radius * s->radius;
+    case RECTANGLE:
+        return s->width * s->height;
+    case TRIANGLE:
+    {
+        double half = (s->a + s->b + s->c) / 2;
+
+        return sqrt(half * (half - s->a) * (half - s->b) * (half - s->c));
+    }
+    }
+    return 0;
+}
+
+int main(void)
+{
+    const Shape shapes[] = {
+        { CIRCLE, .radius = 1.5 },
+        { RECTANGLE, .width = 4, .height = 2.5 },
+        { TRIANGLE, .a = 3, .b = 4, .c = 5 }
+    };
+
+    for (int i = 0; i < len(shapes); i++)
+        printf("%-9v %6.2f\n", shapes[i].kind, area(&shapes[i]));
+    return 0;
+}

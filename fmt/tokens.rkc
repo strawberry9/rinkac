@@ -1,0 +1,308 @@
+/* The text of a file as tokens and comments. */
+import std;
+
+export typedef enum { END, WORD, NUMBER, TEXT, MARK, COMMENT } Kind;
+
+/* What an opening brace holds. */
+export typedef enum { PLAIN, BLOCK, BODY, RECORD, NAMES } Role;
+
+/* Words that matter to the layout.  A mark's id is made of its characters. */
+export typedef enum
+{
+    OTHER = 0x1000000,
+    TYPE,                             /* names or qualifies a basic type */
+    STORAGE, IF, ELSE, FOR, WHILE, DO, SWITCH, CASE, DEFAULT, RETURN,
+    GOTO, SIZEOF, STRUCT, UNION, ENUM, TYPEDEF, DEFER, UNITTEST, ALIGNAS,
+    LINE_COMMENT, BLOCK_COMMENT
+} Id;
+
+export typedef struct
+{
+    Kind kind;
+    int id;                    /* an Id, or the characters of a mark */
+    const char *text;
+    int size;
+    int line;
+    int column;                /* in the source, from 0 */
+    int breaks;                /* line breaks before it */
+    bool space;                /* white space before it */
+
+    /* shape.rkc finds these out */
+    int match;                 /* the other bracket, or -1 */
+    int outer;                 /* the bracket it is in, or -1 */
+    Role role;                 /* of a brace */
+    int level;
+    bool start;                /* its level is its indentation */
+    bool alone;                /* a statement of a block, or an item */
+    bool label;                /* begins or ends a label */
+    bool control;              /* a parenthesis after if, for, ... */
+    bool open;                 /* a brace with lines of its own */
+
+    /* and layout.rkc these */
+    bool first;                /* begins a line */
+    int at;                    /* its column in the result */
+    int row;                   /* its line in the result */
+} Token;
+
+export typedef struct
+{
+    const char *text;            /* where the first line begins */
+    Token *tokens;             /* the last is END */
+    int count;
+    bool crlf, mark;           /* \r\n, and a byte order mark */
+    int error_line;
+    const char *error;           /* or NULL */
+} Source;
+
+const struct { const char *name; Id id; } words[] = {
+    { "bool", TYPE }, { "__int128", TYPE },
+    { "void", TYPE }, { "const", TYPE },
+    { "volatile", TYPE }, { "va_list", TYPE }, { "char", TYPE },
+    { "short", TYPE }, { "int", TYPE }, { "long", TYPE }, { "float", TYPE },
+    { "double", TYPE }, { "signed", TYPE }, { "unsigned", TYPE },
+    { "static", STORAGE }, { "extern", STORAGE }, { "thread_local", STORAGE },
+    { "export", STORAGE },
+    { "import", STORAGE }, { "noreturn", STORAGE }, { "nodiscard", STORAGE },
+    { "auto", STORAGE },
+    { "register", STORAGE }, { "typedef", TYPEDEF },
+    { "if", IF }, { "else", ELSE }, { "for", FOR }, { "while", WHILE },
+    { "do", DO }, { "switch", SWITCH }, { "case", CASE },
+    { "default", DEFAULT }, { "return", RETURN }, { "goto", GOTO },
+    { "sizeof", SIZEOF }, { "struct", STRUCT }, { "union", UNION },
+    { "enum", ENUM }, { "defer", DEFER }, { "unittest", UNITTEST },
+    { "alignas", ALIGNAS }, { "restrict", TYPE }
+};
+
+/* Longer marks come first. */
+const char *const marks[] = {
+    "<<=", ">>=", "...", "..", "->", "++", "--", "<<", ">>", "<=", ">=", "==",
+    "!=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "^=", "|=", "::"
+};
+
+export int id_of(const char *mark)
+{
+    int id = 0;
+
+    for (int shift = 0; *mark; shift += 8)
+        id |= *mark++ << shift;
+    return id;
+}
+
+/* The columns that the text up to end takes, if it begins at column. */
+export int columns(const char *text, const char *end, int column)
+{
+    for (; text < end; text++)
+    {
+        if (*text == '\t')
+            column = (column / 8 + 1) * 8;
+        else if (*text != '\r' && (*text & 0xc0) != 0x80)
+            column++;
+    }
+    return column;
+}
+
+Token *add(Source *s, int *room)
+{
+    if (s->count == *room)
+    {
+        *room = *room * 2 + 256;
+        s->tokens = resize(s->tokens, *room * sizeof(Token));
+    }
+    memset(&s->tokens[s->count], 0, sizeof(Token));
+    return &s->tokens[s->count++];
+}
+
+bool is_letter(char c)
+{
+    return isalpha(c) || c == '_';
+}
+
+const char *number_end(const char *p)
+{
+    const char *start = p;
+    bool hex = p[0] == '0' && (p[1] == 'x' || p[1] == 'X');
+
+    /* 1..n is not a number that begins with 1. */
+    while (is_letter(*p) || isdigit(*p) || (*p == '.' && p[1] != '.')
+           || ((*p == '+' || *p == '-') && p > start
+               && (hex ? p[-1] == 'p' || p[-1] == 'P'
+                       : p[-1] == 'e' || p[-1] == 'E')))
+        p++;
+    return p;
+}
+
+/* Is p a backslash at the end of a line?  It joins the line with the next,
+ * and between two tokens that is as much as a space. */
+bool joins(const char *p)
+{
+    return p[0] == '\\' && (p[1] == '\n' || (p[1] == '\r' && p[2] == '\n'));
+}
+
+/* Can c be one of several characters of a token?  A join between two such
+ * may be inside of one, and is no space then. */
+bool in_token(char c)
+{
+    return c > ' ' && !strchr("()[]{},;\"'\\", c);
+}
+
+const char *join_end(const char *p)
+{
+    return p + (p[1] == '\r' ? 3 : 2);
+}
+
+/* The end of a string or character constant, or NULL. */
+const char *text_end(const char *p)
+{
+    char quote = *p++;
+
+    for (; *p != quote; p++)
+    {
+        if (*p == '\\')
+        {
+            /* at the end of a line, the text goes on in the next */
+            p++;
+            if (p[0] == '\r' && p[1] == '\n')
+                p++;
+            if (*p == '\n')
+                continue;
+        }
+        if (!*p || *p == '\n')
+            return NULL;
+    }
+    return p + 1;
+}
+
+const char *mark_end(const char *p, int *id)
+{
+    for (size_t i = 0; i < len(marks); i++)
+    {
+        if (strncmp(p, marks[i], strlen(marks[i])) == 0)
+        {
+            *id = id_of(marks[i]);
+            return p + strlen(marks[i]);
+        }
+    }
+    *id = *p;
+    return strchr("{}()[];,:?.~!+-*/%&|^<>=", *p) ? p + 1 : NULL;
+}
+
+/* Fill in the kind of the token at p; returns its end, or NULL. */
+const char *read_token(Token *t, const char *p)
+{
+    const char *end;
+
+    if (p[0] == '/' && p[1] == '/')
+    {
+        t->kind = COMMENT;
+        t->id = LINE_COMMENT;
+        end = p + strcspn(p, "\n");
+        while (isspace(end[-1]))
+            end--;
+        return end;
+    }
+    if (p[0] == '/' && p[1] == '*')
+    {
+        t->kind = COMMENT;
+        t->id = BLOCK_COMMENT;
+        end = strstr(p + 2, "*/");
+        return end ? end + 2 : NULL;
+    }
+    end = *p == 'L' ? p + 1 : p;
+    if (*end == '"' || *end == '\'')
+    {
+        t->kind = TEXT;
+        return text_end(end);
+    }
+    if (isdigit(*p) || (*p == '.' && isdigit(p[1])))
+    {
+        t->kind = NUMBER;
+        return number_end(p);
+    }
+    if (!is_letter(*p))
+    {
+        t->kind = MARK;
+        return mark_end(p, &t->id);
+    }
+    t->kind = WORD;
+    t->id = OTHER;
+    for (end = p; is_letter(*end) || isdigit(*end); end++) {}
+    for (size_t i = 0; i < len(words); i++)
+        if (strlen(words[i].name) == (size_t)(end - p)
+            && memcmp(words[i].name, p, end - p) == 0)
+            t->id = words[i].id;
+    return end;
+}
+
+/* Split text, which ends in a zero byte. */
+export void read_tokens(Source *s, const char *text)
+{
+    const char *p = text, *end;
+    const char *counted = text;         /* up to where column is right */
+    int room = 0, number = 1, breaks = 0, column = 0;
+    bool space = false;
+    Token *t;
+
+    memset(s, 0, sizeof *s);
+    if (strncmp(p, "\357\273\277", 3) == 0)
+    {
+        s->mark = true;
+        counted = p += 3;
+    }
+    s->text = p;
+    end = strchr(p, '\n');
+    s->crlf = end && end > p && end[-1] == '\r';
+    for (;;)
+    {
+        for (; *p && (isspace(*p) || joins(p)); p++)
+        {
+            if (joins(p) && p > text && in_token(p[-1])
+                && in_token(*join_end(p)))
+            {
+                s->error_line = number;
+                s->error = "a line that is joined to the next inside of a "
+                    "word, a number or an operator";
+                return;
+            }
+            space = true;
+            if (*p == '\n')
+            {
+                breaks++;
+                number++;
+                counted = p + 1;
+                column = 0;
+            }
+        }
+        t = add(s, &room);
+        t->text = p;
+        t->line = number;
+        column = columns(counted, p, column);
+        counted = p;
+        t->column = column;
+        t->breaks = breaks;
+        t->space = space;
+        t->match = t->outer = -1;
+        if (!*p)
+            return;
+        end = read_token(t, p);
+        if (!end)
+        {
+            s->error_line = number;
+            s->error = t->kind == COMMENT ? "a comment without an end"
+                : t->kind == TEXT ? "a string or character without an end"
+                : "a character that RinkaC does not use";
+            return;
+        }
+        t->size = (int)(end - p);
+        for (; p < end; p++)
+        {
+            if (*p == '\n')
+            {
+                number++;
+                counted = p + 1;
+                column = 0;
+            }
+        }
+        breaks = 0;
+        space = false;
+    }
+}

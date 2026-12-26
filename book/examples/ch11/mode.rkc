@@ -1,0 +1,10 @@
+import std;
+
+int main(void)
+{
+    FILE *f = fopen("/tmp/rinkac-book-notes.txt", "rw");
+
+    if (f)
+        fclose(f);
+    return 0;
+}

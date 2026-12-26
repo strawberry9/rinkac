@@ -1,0 +1,28 @@
+{
+    "name": "café 😀",
+    "open": true,
+    "closed": null,
+    "seats": [
+        4,
+        2.50,
+        1e3,
+        -0
+    ],
+    "rooms": [
+        [],
+        {},
+        {
+            "id": 12345678901234567890,
+            "walls": [
+                "north",
+                "south \"wall\"",
+                "C:\\\u0009"
+            ]
+        }
+    ],
+    "owner": {
+        "first": "Zoë",
+        "last": "O/Neil"
+    }
+}
+[exit 0]

@@ -1,0 +1,86 @@
+/* std::rinka::io - lines and whole files, as text that grows
+ *
+ * These read into a Text, so nothing has a size that a line or a file could
+ * exceed.  They return false if there is no more or if something is wrong;
+ * errno says what, and for a stream feof and ferror tell which of the two. */
+import std;
+import std::rinka::text::builder::reserve;
+
+/* The next line of a stream, in place of what is in *line, without its end,
+ * which is "\n" or "\r\n":
+ *
+ *     Text line = { NULL };
+ *
+ *     while (read_line(stdin, &line))
+ *         ...
+ *     text_free(&line);
+ */
+export nodiscard bool read_line(FILE *f, Text *line)
+{
+    ptrdiff_t n = getline(&line->bytes, &line->room, f);
+
+    if (n < 0)
+    {
+        if (!feof(f) && errno == ENOMEM)
+            no_memory();
+        text_clear(line);
+        return false;
+    }
+    if (n > 0 && line->bytes[n - 1] == '\n')
+    {
+        n--;
+        if (n > 0 && line->bytes[n - 1] == '\r')
+            n--;
+    }
+    line->bytes[n] = 0;
+    line->size = (size_t)n;
+    return true;
+}
+
+/* Add the rest of a stream to t. */
+export nodiscard bool read_all(FILE *f, Text *t)
+{
+    size_t n;
+
+    do
+    {
+        reserve(t, BUFSIZ);
+        n = fread(t->bytes + t->size, 1, t->room - t->size - 1, f);
+        t->size += n;
+    } while (n > 0);
+    t->bytes[t->size] = 0;
+    return !ferror(f);
+}
+
+/* Add what is in the file of this name to t. */
+export nodiscard bool read_file(const char *name, Text *t)
+{
+    FILE *f = fopen(name, "rb");
+    bool good;
+    int error;
+
+    if (!f)
+        return false;
+    good = read_all(f, t);
+    error = errno;
+    fclose(f);
+    errno = error;
+    return good;
+}
+
+/* Make a file with these bytes, or replace what is in it. */
+export nodiscard bool write_file(const char *name, const char[] s)
+{
+    FILE *f = fopen(name, "wb");
+    bool good;
+    int error;
+
+    if (!f)
+        return false;
+    good = fwrite(s.ptr, 1, s.len, f) == s.len;
+    error = errno;
+    if (fclose(f) != 0)
+        return false;
+    errno = error;
+    return good;
+}

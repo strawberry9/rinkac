@@ -1,0 +1,182 @@
+/* std::posix::signals - the signals that C does not name, and all that can be
+ * said about how one is handled
+ *
+ * signal and raise of std::stdc::signals take these too, and signal is enough
+ * for most handlers.  sigaction adds who sent the signal, and which others
+ * have to wait while its handler runs; sigprocmask lets them wait at any
+ * time. */
+import std;
+import std::runtime::sys;
+import std::stdc::signals::action;
+import std::stdc::signals::set_action;
+
+export module contexts "signals/contexts.rkc";
+export import std::posix::signals::contexts;
+
+export const int SIGHUP = 1, SIGQUIT = 3, SIGTRAP = 5, SIGBUS = 7,
+    SIGKILL = 9, SIGUSR1 = 10, SIGUSR2 = 12, SIGPIPE = 13, SIGALRM = 14,
+    SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21,
+    SIGTTOU = 22, SIGURG = 23, SIGXCPU = 24, SIGXFSZ = 25, SIGVTALRM = 26,
+    SIGPROF = 27, SIGWINCH = 28, SIGIO = 29, SIGPOLL = 29, SIGSYS = 31;
+
+/* These and those between them mean what the program likes, and if one is
+ * sent several times, it comes as often. */
+export const int SIGRTMIN = 34, SIGRTMAX = 64;
+
+/* ---- sets of signals ---- */
+
+export typedef struct
+{
+    unsigned long bits[16];                       /* Linux has 64 signals, libraries
+                                         * room for more */
+} sigset_t;
+
+export extern int sigemptyset(sigset_t *set)
+{
+    memset(set, 0, sizeof *set);
+    return 0;
+}
+
+export extern int sigfillset(sigset_t *set)
+{
+    memset(set, 0xff, sizeof *set);
+    return 0;
+}
+
+bool no_signal(int sig)
+{
+    if (sig >= 1 && sig <= 64)
+        return false;
+    errno = EINVAL;
+    return true;
+}
+
+export extern int sigaddset(sigset_t *set, int sig)
+{
+    if (no_signal(sig))
+        return -1;
+    set->bits[0] |= (unsigned long)1 << (sig - 1);
+    return 0;
+}
+
+export extern int sigdelset(sigset_t *set, int sig)
+{
+    if (no_signal(sig))
+        return -1;
+    set->bits[0] &= ~((unsigned long)1 << (sig - 1));
+    return 0;
+}
+
+export extern int sigismember(const sigset_t *set, int sig)
+{
+    return no_signal(sig) ? -1 : (int)(set->bits[0] >> (sig - 1) & 1);
+}
+
+/* ---- handlers ---- */
+
+export union sigval
+{
+    int sival_int;
+    void *sival_ptr;
+};
+
+/* What a handler with SA_SIGINFO learns: which signal it is and why it came;
+ * from kill, who sent it; for SIGCHLD, which process ended and its status; and
+ * for SIGSEGV and its like, the address. */
+export typedef struct
+{
+    int si_signo, si_errno, si_code;
+    int unused;
+    union
+    {
+        struct
+        {
+            int si_pid;
+            unsigned si_uid;
+            union
+            {
+                int si_status;
+                union sigval si_value;
+            };
+        };
+        void *si_addr;
+        char room[112];
+    };
+} siginfo_t;
+
+/* The structure sigaction of POSIX, whose name the function has here.
+ * sa_sigaction is the handler if sa_flags has SA_SIGINFO. */
+export struct sigaction
+{
+    union
+    {
+        void (*sa_handler)(int);
+        void (*sa_sigaction)(int, siginfo_t *, void *);
+    };
+    sigset_t sa_mask;            /* these wait while it runs */
+    int sa_flags;
+    void (*sa_restorer)(void);
+};
+
+export const int SA_NOCLDSTOP = 1, SA_NOCLDWAIT = 2, SA_SIGINFO = 4,
+    SA_ONSTACK = 0x08000000, SA_RESTART = 0x10000000,
+    SA_NODEFER = 0x40000000, SA_RESETHAND = INT_MIN;
+
+/* Handle a signal as *new says, and store in *old how it was handled.  Either
+ * may be NULL. */
+export extern int sigaction(int sig, const struct sigaction *new,
+                           struct sigaction *old)
+{
+    struct action a, before;
+
+    if (new)
+    {
+        a.handler = new->sa_handler;
+        a.flags = (unsigned)new->sa_flags;
+        a.mask = new->sa_mask.bits[0];
+    }
+    if (set_action(sig, new ? &a : NULL, &before) < 0)
+        return -1;
+    if (old)
+    {
+        memset(old, 0, sizeof *old);
+        old->sa_handler = before.handler;
+        old->sa_flags = (int)(unsigned)before.flags;
+        old->sa_mask.bits[0] = before.mask;
+    }
+    return 0;
+}
+
+/* ---- signals that wait ---- */
+
+export const int SIG_BLOCK = 0, SIG_UNBLOCK = 1, SIG_SETMASK = 2;
+
+/* Let the signals of *set wait, or no longer, or only these; *old becomes
+ * those that did before.  Either may be NULL. */
+export extern int sigprocmask(int how, const sigset_t *set,
+                             sigset_t *old)
+{
+    if (old)
+        memset(old, 0, sizeof *old);
+    return (int)sysret(sys4(SYS_SIGPROCMASK, how, (long)set, (long)old, 8));
+}
+
+/* Wait for a signal that is handled while only those of *set wait: with this
+ * none is missed that comes after a test and before the wait. */
+export extern int sigsuspend(const sigset_t *set)
+{
+    return (int)sysret(sys2(SYS_SIGSUSPEND, (long)set, 8));
+}
+
+/* Wait for a signal that is handled. */
+export extern int pause(void)
+{
+    return (int)sysret(sys0(SYS_PAUSE));
+}
+
+/* Send SIGALRM to this process after that many seconds, or never with 0;
+ * returns how many were left of an alarm before. */
+export extern unsigned alarm(unsigned seconds)
+{
+    return (unsigned)sys1(SYS_ALARM, seconds);
+}

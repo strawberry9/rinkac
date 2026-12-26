@@ -1,0 +1,20 @@
+/* std::rinka::core - places in the source, and formats that are checked
+ *
+ * The compiler adds the operations that no function can be:
+ *
+ *     here()
+ *     len(array) */
+
+/* A place in the source.  here() is the address of the one it stands at; as
+ * the default of a parameter, `const Location *at = here()`, it is where the
+ * function is called. */
+export typedef struct
+{
+    const char *file;
+    const char *function;          /* "" outside of functions */
+    int line;
+} Location;
+
+/* A parameter of this type directly before `...` is a format, which the
+ * compiler checks as it does that of printf. */
+export typedef const char *Format;

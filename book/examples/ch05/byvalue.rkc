@@ -1,0 +1,17 @@
+// A function changes its parameter, and the caller's variable keeps its value.
+import std;
+
+void twice(int n)
+{
+    n = 2 * n;
+    printf("in the function: %v\n", n);
+}
+
+int main(void)
+{
+    int number = 21;
+
+    twice(number);
+    printf("after the call: %v\n", number);
+    return 0;
+}

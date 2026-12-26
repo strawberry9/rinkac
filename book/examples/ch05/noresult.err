@@ -1,0 +1,3 @@
+noresult.rkc:3:5: error: 'sign' can reach its end without a 'return'
+    int sign(int n)
+        ^

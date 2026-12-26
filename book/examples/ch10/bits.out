@@ -1,0 +1,6 @@
+READ | WRITE           0011  rw--
+with SHARE             1011  rw-s
+without WRITE          1001  r--s
+RUN turned over        1101  r-xs
+moved left by 1        1010  -w-s
+13 has 3 bits that are 1, and 1 << 10 is 1024

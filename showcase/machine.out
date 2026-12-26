@@ -1,0 +1,15 @@
+10!
+  prints 3628800
+  line 13, HALT: HALTED; steps: 88
+20!
+  prints 2432902008176640000
+  line 13, HALT: HALTED; steps: 168
+21!
+  line 7, MULTIPLY: TOO_LARGE; steps: 152
+add without operands
+  line 1, ADD: UNDERFLOW; steps: 2
+push for ever
+  line 0, PUSH: STACK_FULL; steps: 17
+jump away
+  line 0, JUMP: BAD_JUMP; steps: 1
+[exit 0]

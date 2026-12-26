@@ -1,0 +1,92 @@
+/* std::stdc::text::wide - multibyte characters, which are UTF-8 */
+import std;
+import std::runtime::utf8::utf8_get;
+import std::runtime::utf8::utf8_put;
+
+export const size_t MB_CUR_MAX = 4;
+export const int MB_LEN_MAX = 16;
+
+export extern int mbtowc(wchar_t *w, const char *s, size_t n)
+{
+    unsigned c;
+    size_t size;
+
+    if (!s)
+        return 0;                     /* no shift states */
+    if (n == 0)
+        return -1;
+    if (!utf8_get(s[0..n], &c, &size))
+    {
+        errno = EILSEQ;
+        return -1;
+    }
+    if (w)
+        *w = (wchar_t)c;
+    return c ? (int)size : 0;
+}
+
+export extern int mblen(const char *s, size_t n)
+{
+    return mbtowc(NULL, s, n);
+}
+
+export extern int wctomb(char *s, wchar_t w)
+{
+    size_t n;
+
+    if (!s)
+        return 0;
+    n = utf8_put(s, (unsigned)w);
+    if (n == 0)
+    {
+        errno = EILSEQ;
+        return -1;
+    }
+    return (int)n;
+}
+
+export extern size_t mbstowcs(wchar_t *d, const char *s, size_t n)
+{
+    size_t i, size;
+    unsigned c;
+
+    for (i = 0; !d || i < n; i++)
+    {
+        /* its zero ends the string, as no character has one in it */
+        if (!utf8_get(s[0..4], &c, &size))
+        {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        if (d)
+            d[i] = (wchar_t)c;
+        if (c == 0)
+            break;
+        s += size;
+    }
+    return i;
+}
+
+/* Only whole characters are written. */
+export extern size_t wcstombs(char *d, const wchar_t *s, size_t n)
+{
+    size_t i = 0, size;
+    char bytes[4];
+
+    for (;; s++)
+    {
+        size = utf8_put(bytes, (unsigned)*s);
+        if (size == 0)
+        {
+            errno = EILSEQ;
+            return (size_t)-1;
+        }
+        if (d && size > n - i)
+            return i;
+        if (d)
+            memcpy(d + i, bytes, size);
+        if (*s == 0)
+            return i;
+        i += size;
+    }
+}

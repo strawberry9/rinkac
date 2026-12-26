@@ -1,0 +1,6 @@
+/* The book's own styles, on top of mdBook's. The content column is widened
+   from mdBook's 750px, so that a long line of a program or of a table needs
+   no horizontal scroll bar. */
+:root {
+    --content-max-width: 1100px;
+}

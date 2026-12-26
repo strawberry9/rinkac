@@ -1,0 +1,454 @@
+/* What C calls the things that RinkaC calls something else, and what std has
+ * of C's library. */
+import std;
+
+typedef struct
+{
+    const char *c, *rinka;
+} Pair;
+
+/* types of C's library that std has not, and what they are */
+const Pair TYPES[] = {
+    { "uint", "unsigned" }, { "_Bool", "bool" }, { "greg_t", "long" },
+    { "speed_t", "unsigned" }, { "tcflag_t", "unsigned" },
+    { "cc_t", "unsigned char" }, { "wint_t", "int" }, { "off64_t", "long" },
+    { "char16_t", "unsigned short" }, { "char32_t", "unsigned" },
+    { "atomic_bool", "bool" }, { "atomic_flag", "bool" },
+    { "atomic_int", "int" }, { "atomic_uint", "unsigned" },
+    { "atomic_long", "long" }, { "atomic_ulong", "unsigned long" },
+    { "atomic_size_t", "size_t" }, { "atomic_uchar", "unsigned char" },
+    { "atomic_char", "char" }, { "sigjmp_buf", "jmp_buf" },
+    { "u_char", "unsigned char" }, { "u_short", "unsigned short" },
+    { "u_int", "unsigned" }, { "u_long", "unsigned long" },
+    { "ushort", "unsigned short" }, { "ulong", "unsigned long" },
+    { "u_int8_t", "uint8_t" }, { "u_int16_t", "uint16_t" },
+    { "u_int32_t", "uint32_t" }, { "u_int64_t", "uint64_t" }
+};
+
+/* those that std has, and the basic types that they are */
+const Pair NUMBERS[] = {
+    { "size_t", "unsigned long" }, { "ssize_t", "long" },
+    { "ptrdiff_t", "long" }, { "intptr_t", "long" },
+    { "uintptr_t", "unsigned long" }, { "int8_t", "signed char" },
+    { "int16_t", "short" }, { "int32_t", "int" }, { "int64_t", "long" },
+    { "uint8_t", "unsigned char" }, { "uint16_t", "unsigned short" },
+    { "uint32_t", "unsigned" }, { "uint64_t", "unsigned long" },
+    { "intmax_t", "long" }, { "uintmax_t", "unsigned long" },
+    { "off_t", "long" }, { "mode_t", "unsigned" }, { "pid_t", "int" },
+    { "uid_t", "unsigned" }, { "gid_t", "unsigned" }, { "id_t", "unsigned" },
+    { "dev_t", "unsigned long" }, { "ino_t", "unsigned long" },
+    { "nlink_t", "unsigned long" }, { "blksize_t", "long" },
+    { "blkcnt_t", "long" }, { "socklen_t", "unsigned" },
+    { "sa_family_t", "unsigned short" }, { "in_addr_t", "unsigned" },
+    { "in_port_t", "unsigned short" }, { "nfds_t", "unsigned long" },
+    { "suseconds_t", "long" }, { "useconds_t", "unsigned" },
+    { "clockid_t", "int" }, { "rlim_t", "unsigned long" },
+    { "int_least8_t", "signed char" }, { "int_least16_t", "short" },
+    { "int_least32_t", "int" }, { "int_least64_t", "long" },
+    { "uint_least8_t", "unsigned char" },
+    { "uint_least16_t", "unsigned short" }, { "uint_least32_t", "unsigned" },
+    { "uint_least64_t", "unsigned long" }, { "int_fast8_t", "signed char" },
+    { "int_fast16_t", "long" }, { "int_fast32_t", "long" },
+    { "int_fast64_t", "long" }, { "uint_fast8_t", "unsigned char" },
+    { "uint_fast16_t", "unsigned long" }, { "uint_fast32_t", "unsigned long" },
+    { "uint_fast64_t", "unsigned long" }
+};
+
+/* other types that std has */
+const char *const STD_TYPES[] = {
+    "FILE", "va_list", "time_t", "clock_t", "wchar_t", "fpos_t", "jmp_buf",
+    "sigset_t", "siginfo_t", "DIR", "pthread_t", "pthread_mutex_t",
+    "pthread_cond_t", "pthread_attr_t", "pthread_once_t", "fd_set", "sem_t",
+    "pthread_rwlock_t", "pthread_rwlockattr_t", "pthread_mutexattr_t",
+    "pthread_condattr_t", "pthread_key_t", "cpu_set_t", "stack_t",
+    "ucontext_t", "mcontext_t",
+    "div_t", "ldiv_t", "sig_atomic_t", "bool"
+};
+
+/* structures that std has, by their tags */
+const char *const STRUCTURES[] = {
+    "stat", "sigaction", "flock", "tm", "timespec", "timeval", "dirent",
+    "lconv", "sockaddr", "sockaddr_in", "sockaddr_in6", "sockaddr_un",
+    "sockaddr_storage", "in_addr", "in6_addr", "addrinfo", "pollfd",
+    "termios", "winsize", "rlimit", "rusage", "utsname", "option",
+    "ucontext_t"
+};
+
+/* the limits that std has, and the types that C gives them */
+const Pair LIMITS[] = {
+    { "CHAR_BIT", "int" }, { "SCHAR_MIN", "int" }, { "SCHAR_MAX", "int" },
+    { "UCHAR_MAX", "int" }, { "CHAR_MIN", "int" }, { "CHAR_MAX", "int" },
+    { "SHRT_MIN", "int" }, { "SHRT_MAX", "int" }, { "USHRT_MAX", "int" },
+    { "INT_MIN", "int" }, { "INT_MAX", "int" }, { "UINT_MAX", "unsigned" },
+    { "LONG_MIN", "long" }, { "LONG_MAX", "long" },
+    { "ULONG_MAX", "unsigned long" }, { "LLONG_MIN", "long" },
+    { "LLONG_MAX", "long" }, { "ULLONG_MAX", "unsigned long" },
+    { "SIZE_MAX", "unsigned long" }, { "INT8_MIN", "int" },
+    { "INT8_MAX", "int" }, { "UINT8_MAX", "int" }, { "INT16_MIN", "int" },
+    { "INT16_MAX", "int" }, { "UINT16_MAX", "int" }, { "INT32_MIN", "int" },
+    { "INT32_MAX", "int" }, { "UINT32_MAX", "unsigned" },
+    { "INT64_MIN", "long" }, { "INT64_MAX", "long" },
+    { "UINT64_MAX", "unsigned long" }, { "INTPTR_MIN", "long" },
+    { "INTPTR_MAX", "long" }, { "UINTPTR_MAX", "unsigned long" },
+    { "PTRDIFF_MIN", "long" }, { "PTRDIFF_MAX", "long" },
+    { "INTMAX_MIN", "long" }, { "INTMAX_MAX", "long" },
+    { "UINTMAX_MAX", "unsigned long" }, { "FLT_MAX", "float" },
+    { "FLT_MIN", "float" }, { "FLT_EPSILON", "float" },
+    { "DBL_MAX", "double" }, { "DBL_MIN", "double" },
+    { "DBL_EPSILON", "double" }, { "DBL_DIG", "int" }, { "FLT_DIG", "int" },
+    { "DBL_MANT_DIG", "int" }, { "FLT_MANT_DIG", "int" },
+    { "DBL_MAX_EXP", "int" }, { "DBL_MIN_EXP", "int" },
+    { "DBL_MAX_10_EXP", "int" }, { "DBL_MIN_10_EXP", "int" },
+    { "FLT_MAX_EXP", "int" }, { "FLT_MIN_EXP", "int" },
+    { "FLT_MAX_10_EXP", "int" }, { "FLT_MIN_10_EXP", "int" },
+    { "FLT_RADIX", "int" }, { "INT_LEAST8_MIN", "int" },
+    { "INT_LEAST8_MAX", "int" }, { "UINT_LEAST8_MAX", "int" },
+    { "INT_LEAST16_MIN", "int" }, { "INT_LEAST16_MAX", "int" },
+    { "UINT_LEAST16_MAX", "int" }, { "INT_LEAST32_MIN", "int" },
+    { "INT_LEAST32_MAX", "int" }, { "UINT_LEAST32_MAX", "unsigned" },
+    { "INT_LEAST64_MIN", "long" }, { "INT_LEAST64_MAX", "long" },
+    { "UINT_LEAST64_MAX", "unsigned long" }, { "INT_FAST8_MIN", "int" },
+    { "INT_FAST8_MAX", "int" }, { "UINT_FAST8_MAX", "int" },
+    { "INT_FAST16_MIN", "long" }, { "INT_FAST16_MAX", "long" },
+    { "UINT_FAST16_MAX", "unsigned long" }, { "INT_FAST32_MIN", "long" },
+    { "INT_FAST32_MAX", "long" }, { "UINT_FAST32_MAX", "unsigned long" },
+    { "INT_FAST64_MIN", "long" }, { "INT_FAST64_MAX", "long" },
+    { "UINT_FAST64_MAX", "unsigned long" }, { "SIG_ATOMIC_MIN", "int" },
+    { "SIG_ATOMIC_MAX", "int" }, { "WCHAR_MIN", "int" },
+    { "WCHAR_MAX", "int" }, { "WINT_MIN", "int" }, { "WINT_MAX", "int" },
+    { "FLT_TRUE_MIN", "float" }, { "DBL_TRUE_MIN", "double" },
+    { "DECIMAL_DIG", "int" }, { "FLT_DECIMAL_DIG", "int" },
+    { "DBL_DECIMAL_DIG", "int" }, { "FLT_ROUNDS", "int" },
+    { "FLT_EVAL_METHOD", "int" }
+};
+
+/* those that it has not: a long double is a double, and an ssize_t a long */
+const Pair CONSTANTS[] = {
+    { "SSIZE_MAX", "LONG_MAX" }, { "LDBL_MAX", "DBL_MAX" },
+    { "LDBL_MIN", "DBL_MIN" }, { "LDBL_EPSILON", "DBL_EPSILON" },
+    { "LDBL_DIG", "DBL_DIG" }, { "LDBL_MANT_DIG", "DBL_MANT_DIG" },
+    { "LDBL_MAX_EXP", "DBL_MAX_EXP" }, { "LDBL_MIN_EXP", "DBL_MIN_EXP" },
+    { "LDBL_MAX_10_EXP", "DBL_MAX_10_EXP" },
+    { "LDBL_MIN_10_EXP", "DBL_MIN_10_EXP" },
+    { "LDBL_TRUE_MIN", "DBL_TRUE_MIN" },
+    { "LDBL_DECIMAL_DIG", "DBL_DECIMAL_DIG" }
+};
+
+const Pair WORDS[] = {
+    { "_Noreturn", "noreturn" }, { "_Static_assert", "static_assert" },
+    { "_Alignas", "alignas" }, { "_Alignof", "alignof" },
+    { "_Thread_local", "thread_local" }, { "__thread", "thread_local" },
+    { "__restrict", "restrict" }, { "__restrict__", "restrict" },
+    { "__func__", "__func__" }, { "__FUNCTION__", "__func__" },
+    { "__asm__", "asm" }, { "__asm", "asm" }, { "__inline", "" },
+    { "__inline__", "" }, { "inline", "" },
+    { "__volatile__", "volatile" }, { "__const", "const" }
+};
+
+/* What gcc and <stdatomic.h> have, and RinkaC in another way.  All atomic
+ * operations here have the strictest order. */
+export const char PRELUDE[] =
+    "#define atomic_load_explicit(p, o) atomic_load(p)\n"
+    "#define atomic_store_explicit(p, v, o) atomic_store(p, v)\n"
+    "#define atomic_exchange_explicit(p, v, o) atomic_exchange(p, v)\n"
+    "#define atomic_fetch_add_explicit(p, v, o) atomic_fetch_add(p, v)\n"
+    "#define atomic_fetch_sub_explicit(p, v, o) atomic_fetch_sub(p, v)\n"
+    "#define atomic_fetch_and_explicit(p, v, o) atomic_fetch_and(p, v)\n"
+    "#define atomic_fetch_or_explicit(p, v, o) atomic_fetch_or(p, v)\n"
+    "#define atomic_fetch_xor_explicit(p, v, o) atomic_fetch_xor(p, v)\n"
+    "#define atomic_compare_exchange_strong_explicit(p, e, v, a, b) "
+    "atomic_compare_exchange_strong(p, e, v)\n"
+    "#define atomic_compare_exchange_weak_explicit(p, e, v, a, b) "
+    "atomic_compare_exchange_weak(p, e, v)\n"
+    "#define atomic_init(p, v) atomic_store(p, v)\n"
+    "#define atomic_thread_fence(o) atomic_fence()\n"
+    "#define atomic_signal_fence(o) atomic_fence()\n"
+    "#define atomic_flag_test_and_set(p) atomic_exchange(p, true)\n"
+    "#define atomic_flag_clear(p) atomic_store(p, false)\n"
+    "#define ATOMIC_VAR_INIT(v) v\n"
+    "#define ATOMIC_FLAG_INIT false\n"
+    "#define __atomic_load_n(p, o) atomic_load(p)\n"
+    "#define __atomic_store_n(p, v, o) atomic_store(p, v)\n"
+    "#define __atomic_exchange_n(p, v, o) atomic_exchange(p, v)\n"
+    "#define __atomic_compare_exchange_n(p, e, v, w, a, b) "
+    "atomic_compare_exchange_strong(p, e, v)\n"
+    "#define __atomic_fetch_add(p, v, o) atomic_fetch_add(p, v)\n"
+    "#define __atomic_fetch_sub(p, v, o) atomic_fetch_sub(p, v)\n"
+    "#define __atomic_fetch_and(p, v, o) atomic_fetch_and(p, v)\n"
+    "#define __atomic_fetch_or(p, v, o) atomic_fetch_or(p, v)\n"
+    "#define __atomic_fetch_xor(p, v, o) atomic_fetch_xor(p, v)\n"
+    "#define __atomic_add_fetch(p, v, o) (atomic_fetch_add(p, v) + (v))\n"
+    "#define __atomic_sub_fetch(p, v, o) (atomic_fetch_sub(p, v) - (v))\n"
+    "#define __atomic_or_fetch(p, v, o) (atomic_fetch_or(p, v) | (v))\n"
+    "#define __atomic_and_fetch(p, v, o) (atomic_fetch_and(p, v) & (v))\n"
+    "#define __atomic_thread_fence(o) atomic_fence()\n"
+    "#define __atomic_signal_fence(o) atomic_fence()\n"
+    "#define __sync_synchronize() atomic_fence()\n"
+    "#define __sync_fetch_and_add(p, v) atomic_fetch_add(p, v)\n"
+    "#define __sync_fetch_and_sub(p, v) atomic_fetch_sub(p, v)\n"
+    "#define __sync_add_and_fetch(p, v) (atomic_fetch_add(p, v) + (v))\n"
+    "#define __sync_sub_and_fetch(p, v) (atomic_fetch_sub(p, v) - (v))\n"
+    "#define __builtin_expect(x, y) (x)\n"
+    "#define __builtin_prefetch(...) ((void)0)\n"
+    "#define __builtin_ia32_pause() asm(\"pause\")\n"
+    "#define INT8_C(n) n\n"
+    "#define INT16_C(n) n\n"
+    "#define INT32_C(n) n\n"
+    "#define INT64_C(n) n##L\n"
+    "#define INTMAX_C(n) n##L\n"
+    "#define UINT8_C(n) n\n"
+    "#define UINT16_C(n) n\n"
+    "#define UINT32_C(n) n##U\n"
+    "#define UINT64_C(n) n##UL\n"
+    "#define UINTMAX_C(n) n##UL\n"
+    "#define __builtin_unreachable() abort()\n"
+    "#define __builtin_trap() abort()\n"
+    "#define PTHREAD_MUTEX_INITIALIZER { 0 }\n"
+    "#define PTHREAD_COND_INITIALIZER { 0 }\n"
+    "#define PTHREAD_RWLOCK_INITIALIZER { 0 }\n"
+    "#define __builtin_popcount(x) count_ones((unsigned)(x))\n"
+    "#define __builtin_popcountl(x) count_ones((unsigned long)(x))\n"
+    "#define __builtin_popcountll(x) count_ones((unsigned long)(x))\n"
+    "#define __builtin_ctz(x) lowest_bit((unsigned)(x))\n"
+    "#define __builtin_ctzl(x) lowest_bit((unsigned long)(x))\n"
+    "#define __builtin_ctzll(x) lowest_bit((unsigned long)(x))\n"
+    "#define __builtin_clz(x) (31 - highest_bit((unsigned)(x)))\n"
+    "#define __builtin_clzl(x) (63 - highest_bit((unsigned long)(x)))\n"
+    "#define __builtin_clzll(x) (63 - highest_bit((unsigned long)(x)))\n"
+    "#define __builtin_add_overflow(a, b, p) (!checked_add(a, b, p))\n"
+    "#define __builtin_sub_overflow(a, b, p) (!checked_sub(a, b, p))\n"
+    "#define __builtin_mul_overflow(a, b, p) (!checked_mul(a, b, p))\n"
+    "#define __builtin_bswap16(x) htons(x)\n"
+    "#define __builtin_bswap32(x) htonl(x)\n"
+    "#define __builtin_memcpy(a, b, n) memcpy(a, b, n)\n"
+    "#define __builtin_memset(a, b, n) memset(a, b, n)\n"
+    "#define __builtin_strlen(s) strlen(s)\n"
+    "#define __builtin_abort() abort()\n"
+    "#define __builtin_fabs(x) fabs(x)\n"
+    "#define __builtin_inf() INFINITY\n"
+    "#define __builtin_huge_val() INFINITY\n"
+    "#define __builtin_nan(s) NAN\n"
+    "#define __builtin_va_list va_list\n"
+    "#define __builtin_va_start(a, b) va_start(a, b)\n"
+    "#define __builtin_va_end(a) va_end(a)\n"
+    "#define __builtin_offsetof(t, m) offsetof(t, m)\n";
+
+/* the headers whose contents std has */
+const char *const HEADERS[] = {
+    "assert.h", "ctype.h", "errno.h", "float.h", "inttypes.h", "limits.h",
+    "locale.h", "math.h", "setjmp.h", "signal.h", "stdarg.h", "stdbool.h",
+    "stddef.h", "stdint.h", "stdio.h", "stdlib.h", "stdnoreturn.h",
+    "stdalign.h", "stdatomic.h", "string.h", "strings.h", "time.h", "wchar.h", "unistd.h",
+    "fcntl.h", "dirent.h", "pthread.h", "poll.h", "semaphore.h", "termios.h",
+    "getopt.h", "netdb.h", "sched.h", "memory.h", "malloc.h", "alloca.h",
+    "sys/types.h", "sys/stat.h", "sys/time.h", "sys/wait.h", "sys/mman.h",
+    "sys/socket.h", "sys/un.h", "sys/ioctl.h", "sys/select.h", "sys/file.h",
+    "sys/resource.h", "sys/utsname.h", "sys/param.h", "netinet/in.h",
+    "netinet/tcp.h", "arpa/inet.h", "ucontext.h", "sys/ucontext.h",
+    "syscall.h", "sys/syscall.h"
+};
+
+/* what std has under a name that is a macro in C, so that #ifdef can ask for
+ * it, besides SYS_read and the like (tests/port/macros.py finds them) */
+const char *const MACROS[] = {
+    "AF_INET", "AF_INET6", "AF_UNIX", "AF_UNSPEC", "AI_CANONNAME",
+    "AI_NUMERICHOST", "AI_NUMERICSERV", "AI_PASSIVE", "AT_FDCWD",
+    "AT_REMOVEDIR", "AT_SYMLINK_NOFOLLOW", "BRKINT", "BUFSIZ", "CLOCAL",
+    "CLOCKS_PER_SEC", "CLOCK_MONOTONIC", "CLOCK_PROCESS_CPUTIME_ID",
+    "CLOCK_REALTIME", "CLOCK_THREAD_CPUTIME_ID", "CPU_CLR", "CPU_COUNT",
+    "CPU_ISSET", "CPU_SET", "CPU_SETSIZE", "CPU_ZERO", "CREAD", "CS5", "CS6",
+    "CS7", "CS8", "CSIZE", "CSTOPB", "DT_BLK", "DT_CHR", "DT_DIR", "DT_FIFO",
+    "DT_LNK", "DT_REG", "DT_SOCK", "DT_UNKNOWN", "E2BIG", "EACCES",
+    "EADDRINUSE", "EADDRNOTAVAIL", "EAFNOSUPPORT", "EAGAIN", "EAI_AGAIN",
+    "EAI_FAIL", "EAI_FAMILY", "EAI_MEMORY", "EAI_NONAME", "EAI_SERVICE",
+    "EAI_SOCKTYPE", "EAI_SYSTEM", "EALREADY", "EBADF", "EBADMSG", "EBUSY",
+    "ECANCELED", "ECHILD", "ECHO", "ECHOE", "ECHOK", "ECHONL", "ECONNABORTED",
+    "ECONNREFUSED", "ECONNRESET", "EDEADLK", "EDESTADDRREQ", "EDOM", "EDQUOT",
+    "EEXIST", "EFAULT", "EFBIG", "EHOSTUNREACH", "EIDRM", "EILSEQ",
+    "EINPROGRESS", "EINTR", "EINVAL", "EIO", "EISCONN", "EISDIR", "ELOOP",
+    "EMFILE", "EMLINK", "EMSGSIZE", "EMULTIHOP", "ENAMETOOLONG", "ENETDOWN",
+    "ENETRESET", "ENETUNREACH", "ENFILE", "ENOBUFS", "ENODEV", "ENOENT",
+    "ENOEXEC", "ENOLCK", "ENOLINK", "ENOMEM", "ENOMSG", "ENOPROTOOPT",
+    "ENOSPC", "ENOSYS", "ENOTCONN", "ENOTDIR", "ENOTEMPTY", "ENOTRECOVERABLE",
+    "ENOTSOCK", "ENOTSUP", "ENOTTY", "ENXIO", "EOF", "EOPNOTSUPP",
+    "EOVERFLOW", "EOWNERDEAD", "EPERM", "EPFNOSUPPORT", "EPIPE", "EPROTO",
+    "EPROTONOSUPPORT", "EPROTOTYPE", "ERANGE", "EROFS", "ESOCKTNOSUPPORT",
+    "ESPIPE", "ESRCH", "ESTALE", "ETIMEDOUT", "ETXTBSY", "EWOULDBLOCK",
+    "EXDEV", "EXIT_FAILURE", "EXIT_SUCCESS", "FD_CLOEXEC", "FD_CLR",
+    "FD_ISSET", "FD_SET", "FD_SETSIZE", "FD_ZERO", "FILENAME_MAX", "FIONBIO",
+    "FIONREAD", "FOPEN_MAX", "FP_ILOGB0", "FP_ILOGBNAN", "FP_INFINITE",
+    "FP_NAN", "FP_NORMAL", "FP_SUBNORMAL", "FP_ZERO", "F_DUPFD",
+    "F_DUPFD_CLOEXEC", "F_GETFD", "F_GETFL", "F_GETLK", "F_OK", "F_RDLCK",
+    "F_SETFD", "F_SETFL", "F_SETLK", "F_SETLKW", "F_UNLCK", "F_WRLCK",
+    "HOST_NAME_MAX", "HUGE_VAL", "HUGE_VALF", "HUPCL", "ICANON", "ICRNL",
+    "IEXTEN", "IGNBRK", "IGNCR", "IGNPAR", "INADDR_ANY", "INADDR_BROADCAST",
+    "INADDR_LOOPBACK", "INET6_ADDRSTRLEN", "INET_ADDRSTRLEN", "INFINITY",
+    "INLCR", "INPCK", "IPPROTO_IP", "IPPROTO_IPV6", "IPPROTO_TCP",
+    "IPPROTO_UDP", "IPV6_V6ONLY", "ISIG", "ISTRIP", "IXANY", "IXOFF", "IXON",
+    "LC_ALL", "LC_COLLATE", "LC_CTYPE", "LC_MONETARY", "LC_NUMERIC",
+    "LC_TIME", "LOCK_EX", "LOCK_NB", "LOCK_SH", "LOCK_UN", "L_tmpnam",
+    "MAP_ANON", "MAP_ANONYMOUS", "MAP_FAILED", "MAP_FIXED", "MAP_NORESERVE",
+    "MAP_PRIVATE", "MAP_SHARED", "MAP_STACK", "MATH_ERREXCEPT", "MATH_ERRNO",
+    "MB_CUR_MAX", "MB_LEN_MAX", "MINSIGSTKSZ", "MSG_DONTWAIT", "MSG_NOSIGNAL",
+    "MSG_PEEK", "MSG_WAITALL", "MS_ASYNC", "MS_INVALIDATE", "MS_SYNC", "M_E",
+    "M_PI", "NAME_MAX", "NAN", "NCCS", "NOFLSH", "NULL", "ONLCR", "OPOST",
+    "O_ACCMODE", "O_APPEND", "O_CLOEXEC", "O_CREAT", "O_DIRECTORY", "O_DSYNC",
+    "O_EXCL", "O_NOCTTY", "O_NOFOLLOW", "O_NONBLOCK", "O_RDONLY", "O_RDWR",
+    "O_SYNC", "O_TRUNC", "O_WRONLY", "PARENB", "PARMRK", "PARODD", "PATH_MAX",
+    "PIPE_BUF", "POLLERR", "POLLHUP", "POLLIN", "POLLNVAL", "POLLOUT",
+    "POLLPRI", "PROT_EXEC", "PROT_NONE", "PROT_READ", "PROT_WRITE",
+    "PTHREAD_CREATE_DETACHED", "PTHREAD_CREATE_JOINABLE",
+    "PTHREAD_DESTRUCTOR_ITERATIONS", "PTHREAD_KEYS_MAX", "PTHREAD_ONCE_INIT",
+    "PTHREAD_STACK_MIN", "RAND_MAX", "REG_CR2", "REG_CSGSFS", "REG_EFL",
+    "REG_ERR", "REG_OLDMASK", "REG_R10", "REG_R11", "REG_R12", "REG_R13",
+    "REG_R14", "REG_R15", "REG_R8", "REG_R9", "REG_RAX", "REG_RBP", "REG_RBX",
+    "REG_RCX", "REG_RDI", "REG_RDX", "REG_RIP", "REG_RSI", "REG_RSP",
+    "REG_TRAPNO", "RLIMIT_AS", "RLIMIT_CORE", "RLIMIT_CPU", "RLIMIT_DATA",
+    "RLIMIT_FSIZE", "RLIMIT_MEMLOCK", "RLIMIT_NOFILE", "RLIMIT_NPROC",
+    "RLIMIT_STACK", "RLIM_INFINITY", "RUSAGE_CHILDREN", "RUSAGE_SELF", "R_OK",
+    "SA_NOCLDSTOP", "SA_NOCLDWAIT", "SA_NODEFER", "SA_ONSTACK",
+    "SA_RESETHAND", "SA_RESTART", "SA_SIGINFO", "SEEK_CUR", "SEEK_END",
+    "SEEK_SET", "SEM_VALUE_MAX", "SHUT_RD", "SHUT_RDWR", "SHUT_WR", "SIGABRT",
+    "SIGALRM", "SIGBUS", "SIGCHLD", "SIGCONT", "SIGFPE", "SIGHUP", "SIGILL",
+    "SIGINT", "SIGIO", "SIGKILL", "SIGPIPE", "SIGPOLL", "SIGPROF", "SIGQUIT",
+    "SIGRTMAX", "SIGRTMIN", "SIGSEGV", "SIGSTKSZ", "SIGSTOP", "SIGSYS",
+    "SIGTERM", "SIGTRAP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG",
+    "SIGUSR1", "SIGUSR2", "SIGVTALRM", "SIGWINCH", "SIGXCPU", "SIGXFSZ",
+    "SIG_BLOCK", "SIG_DFL", "SIG_ERR", "SIG_IGN", "SIG_SETMASK",
+    "SIG_UNBLOCK", "SOCK_CLOEXEC", "SOCK_DGRAM", "SOCK_NONBLOCK",
+    "SOCK_STREAM", "SOL_SOCKET", "SOMAXCONN", "SO_BROADCAST", "SO_ERROR",
+    "SO_KEEPALIVE", "SO_RCVBUF", "SO_RCVTIMEO", "SO_REUSEADDR",
+    "SO_REUSEPORT", "SO_SNDBUF", "SO_SNDTIMEO", "SS_DISABLE", "SS_ONSTACK",
+    "STDERR_FILENO", "STDIN_FILENO", "STDOUT_FILENO", "S_IFBLK", "S_IFCHR",
+    "S_IFDIR", "S_IFIFO", "S_IFLNK", "S_IFMT", "S_IFREG", "S_IFSOCK",
+    "S_IRGRP", "S_IROTH", "S_IRUSR", "S_IRWXG", "S_IRWXO", "S_IRWXU",
+    "S_ISBLK", "S_ISCHR", "S_ISDIR", "S_ISFIFO", "S_ISGID", "S_ISLNK",
+    "S_ISREG", "S_ISSOCK", "S_ISUID", "S_ISVTX", "S_IWGRP", "S_IWOTH",
+    "S_IWUSR", "S_IXGRP", "S_IXOTH", "S_IXUSR", "TCIFLUSH", "TCIOFLUSH",
+    "TCOFLUSH", "TCP_NODELAY", "TCSADRAIN", "TCSAFLUSH", "TCSANOW",
+    "TIME_UTC", "TIOCGWINSZ", "TIOCSWINSZ", "TMP_MAX", "TOSTOP", "UTIME_NOW",
+    "UTIME_OMIT", "VEOF", "VEOL", "VERASE", "VINTR", "VKILL", "VMIN", "VQUIT",
+    "VSTART", "VSTOP", "VSUSP", "VTIME", "WCONTINUED", "WEXITSTATUS",
+    "WIFEXITED", "WIFSIGNALED", "WIFSTOPPED", "WNOHANG", "WSTOPSIG",
+    "WTERMSIG", "WUNTRACED", "W_OK", "X_OK", "_IOFBF", "_IOLBF", "_IONBF",
+    "_SC_NPROCESSORS_ONLN", "_SC_PAGESIZE", "assert", "bool", "errno",
+    "false", "fpclassify", "isalnum", "isalpha", "isblank", "iscntrl",
+    "isdigit", "isfinite", "isgraph", "isgreater", "isgreaterequal", "isinf",
+    "isless", "islessequal", "islessgreater", "islower", "isnan", "isnormal",
+    "isprint", "ispunct", "isspace", "isunordered", "isupper", "isxdigit",
+    "math_errhandling", "no_argument", "offsetof", "optional_argument",
+    "required_argument", "setjmp", "signbit", "stderr", "stdin", "stdout",
+    "true", "va_arg", "va_copy", "va_end", "va_start"
+};
+
+/* words of RinkaC that are names in C */
+const char *const RESERVED[] = {
+    "module", "import", "export", "defer", "unittest", "fallthrough",
+    "nodiscard", "noreturn", "asm"
+};
+
+/* what cannot be the name of an item, though that of a variable */
+const char *const OPERATIONS[] = {
+    "len", "here", "std", "packed", "Format", "Location"
+};
+
+const char *find(const Pair[] pairs, const char *name)
+{
+    for (size_t i = 0; i < pairs.len; i++)
+        if (strcmp(pairs[i].c, name) == 0)
+            return pairs[i].rinka;
+    return NULL;
+}
+
+bool is_in(const char *const[] list, const char *name)
+{
+    for (size_t i = 0; i < list.len; i++)
+        if (strcmp(list[i], name) == 0)
+            return true;
+    return false;
+}
+
+export const char *basic_type(const char *name)
+{
+    return find(TYPES, name);
+}
+
+export bool is_std_type(const char *name)
+{
+    return find(TYPES, name) || find(NUMBERS, name) || is_in(STD_TYPES, name);
+}
+
+/* The basic type that a name of C's library stands for, or the name. */
+export const char *number_words(const char *name)
+{
+    const char *words = find(NUMBERS, name);
+
+    if (!words && find(TYPES, name))
+        return number_words(find(TYPES, name));
+    return words ? words : name;
+}
+
+/* Does a type that begins with the word hold numbers? */
+export bool is_number(const char *word)
+{
+    const char *const BASIC[] = {
+        "char", "short", "int", "long", "unsigned", "signed", "float",
+        "double", "__int128"
+    };
+
+    return is_in(BASIC, word) || find(NUMBERS, word) != NULL;
+}
+
+export bool is_std_structure(const char *tag)
+{
+    return is_in(STRUCTURES, tag);
+}
+
+/* What std calls a constant of C that it has under another name. */
+export const char *std_constant(const char *name)
+{
+    return find(CONSTANTS, name);
+}
+
+/* The type of one of C's limits. */
+export const char *limit_type(const char *name)
+{
+    return find(LIMITS, std_constant(name) ? std_constant(name) : name);
+}
+
+export const char *other_word(const char *name)
+{
+    return find(WORDS, name);
+}
+
+export bool is_std_header(const char *name)
+{
+    return is_in(HEADERS, name);
+}
+
+/* Would C's headers define it? */
+export bool is_std_macro(const char *name)
+{
+    return strncmp(name, "SYS_", 4) == 0 || strncmp(name, "__NR_", 5) == 0
+        || is_in(MACROS, name) || limit_type(name) != NULL;
+}
+
+export bool is_reserved(const char *name)
+{
+    return is_in(RESERVED, name);
+}
+
+export bool is_operation(const char *name)
+{
+    return is_in(OPERATIONS, name);
+}
+
+export bool is_c_word(const char *name)
+{
+    const char *const C[] = {
+        "if", "else", "for", "while", "do", "switch", "case", "default",
+        "return", "break", "continue", "goto", "sizeof"
+    };
+
+    return is_in(C, name);
+}

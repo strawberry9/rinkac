@@ -1,0 +1,34 @@
+/* std::posix::process::results - what the status from waitpid or system says
+ *
+ * C has macros for these.  They are not in glibc under their names, so the
+ * programs linked with that get them from libtext.a. */
+
+/* Did it return from main or call exit, and with what? */
+export int WIFEXITED(int status)
+{
+    return (status & 127) == 0;
+}
+export int WEXITSTATUS(int status)
+{
+    return status >> 8 & 255;
+}
+
+/* Did a signal end it, and which? */
+export int WIFSIGNALED(int status)
+{
+    return (status & 127) != 0 && (status & 127) != 127;
+}
+export int WTERMSIG(int status)
+{
+    return status & 127;
+}
+
+/* Is it only stopped, and by which signal? */
+export int WIFSTOPPED(int status)
+{
+    return (status & 255) == 127;
+}
+export int WSTOPSIG(int status)
+{
+    return status >> 8 & 255;
+}

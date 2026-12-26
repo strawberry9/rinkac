@@ -1,0 +1,243 @@
+/* std::posix::sockets::addresses - the addresses of the families, and
+ * their texts */
+import std;
+
+export const int AF_UNSPEC = 0, AF_UNIX = 1, AF_INET = 2, AF_INET6 = 10;
+
+/* What functions take, as a pointer to one of the structures below, cast. */
+export struct sockaddr
+{
+    unsigned short sa_family;
+    char sa_data[14];
+};
+
+/* Ports and addresses have the highest byte first: htons(80). */
+export struct in_addr
+{
+    unsigned s_addr;
+};
+export struct sockaddr_in
+{
+    unsigned short sin_family;
+    unsigned short sin_port;
+    struct in_addr sin_addr;
+    char sin_zero[8];
+};
+
+export struct in6_addr
+{
+    char s6_addr[16];
+};
+export struct sockaddr_in6
+{
+    unsigned short sin6_family;
+    unsigned short sin6_port;
+    unsigned sin6_flowinfo;
+    struct in6_addr sin6_addr;
+    unsigned sin6_scope_id;
+};
+
+export struct sockaddr_un
+{
+    unsigned short sun_family;
+    char sun_path[108];
+};
+
+/* room for any of them */
+export struct sockaddr_storage
+{
+    unsigned short ss_family;
+    unsigned long room[15];
+};
+
+export const unsigned INADDR_ANY = 0;
+export const unsigned INADDR_LOOPBACK = 0x7F000001;          /* before htonl */
+export const unsigned INADDR_BROADCAST = 0xFFFFFFFF;
+export const unsigned INET_ADDRSTRLEN = 16, INET6_ADDRSTRLEN = 46;
+
+/* between the order of bytes here and that of the network */
+export extern unsigned short htons(unsigned short v)
+{
+    return (unsigned short)(v << 8 | v >> 8);
+}
+export extern unsigned short ntohs(unsigned short v)
+{
+    return htons(v);
+}
+export extern unsigned htonl(unsigned v)
+{
+    return v << 24 | (v & 0xFF00) << 8 | (v >> 8 & 0xFF00) | v >> 24;
+}
+export extern unsigned ntohl(unsigned v)
+{
+    return htonl(v);
+}
+
+/* Read "192.168.0.1"; returns what follows, or NULL. */
+const char *read_ipv4(const char *s, char *to)
+{
+    int part, n, digits;
+
+    for (part = 0; part < 4; part++)
+    {
+        if (part > 0 && *s++ != '.')
+            return NULL;
+        n = 0;
+        for (digits = 0; isdigit(*s); digits++)
+        {
+            if (digits > 0 && n == 0)           /* 01 might be octal */
+                return NULL;
+            n = n * 10 + *s++ - '0';
+            if (n > 255)
+                return NULL;
+        }
+        if (digits == 0)
+            return NULL;
+        to[part] = (char)n;
+    }
+    return s;
+}
+
+/* Read "fe80::1", up to eight groups of which one run of zeros is left
+ * out, and the last two may be written like an IPv4 address. */
+int read_ipv6(const char *s, char *to)
+{
+    char group[16];
+    int n = 0, gap = -1, digits;
+    unsigned v;
+    const char *start;
+
+    if (*s == ':' && *++s != ':')
+        return 0;
+    for (;;)
+    {
+        if (*s == ':')                          /* the second one */
+        {
+            if (gap >= 0)
+                return 0;
+            gap = n;
+            s++;
+            if (!*s)
+                break;
+        }
+        if (n >= 16)
+            return 0;
+        start = s;
+        v = 0;
+        for (digits = 0; digits < 4 && isxdigit(*s); digits++)
+        {
+            v = v * 16
+                + (unsigned)(isdigit(*s) ? *s - '0' : tolower(*s) - 'a' + 10);
+            s++;
+        }
+        if (digits == 0)
+            return 0;
+        if (*s == '.')
+        {
+            if (n > 12)
+                return 0;
+            s = read_ipv4(start, group + n);
+            if (!s || *s)
+                return 0;
+            n += 4;
+            break;
+        }
+        group[n++] = (char)(v >> 8);
+        group[n++] = (char)v;
+        if (!*s)
+            break;
+        if (*s++ != ':' || !*s)
+            return 0;
+    }
+    if (gap < 0 ? n != 16 : n > 14)
+        return 0;
+    if (gap < 0)
+        gap = n;
+    memset(to, 0, 16);
+    memcpy(to, group, (size_t)gap);
+    memcpy(to + 16 - (n - gap), group + gap, (size_t)(n - gap));
+    return 1;
+}
+
+/* The address in the text s: an in_addr or an in6_addr.  Returns 1, or 0 if
+ * it is not one. */
+export extern int inet_pton(int family, const char *s, void *to)
+{
+    char v4[4];
+    const char *end;
+
+    if (family == AF_INET)
+    {
+        end = read_ipv4(s, v4);
+        if (!end || *end)
+            return 0;
+        memcpy(to, v4, 4);
+        return 1;
+    }
+    if (family == AF_INET6)
+        return read_ipv6(s, to);
+    errno = EAFNOSUPPORT;
+    return -1;
+}
+
+void write_ipv6(const char *a, char *to)
+{
+    unsigned group[8];
+    int i, run, best = 0, at = -1;
+
+    for (i = 0; i < 8; i++)
+        group[i] = (unsigned)a[2 * i] << 8 | a[2 * i + 1];
+    for (i = 0; i < 8; i += run + 1)            /* the longest run of zeros */
+    {
+        for (run = 0; i + run < 8 && group[i + run] == 0; run++) {}
+        if (run > best && run > 1)
+        {
+            best = run;
+            at = i;
+        }
+    }
+    for (i = 0; i < 8; i++)
+    {
+        if (i == at)
+        {
+            to = stpcpy(to, i == 0 ? "::" : ":");
+            i += best - 1;
+            continue;
+        }
+        if (i == 6 && at == 0
+            && (best == 6 || (best == 5 && group[5] == 0xFFFF)))
+        {
+            sprintf(to, "%d.%d.%d.%d", a[12], a[13], a[14], a[15]);
+            return;
+        }
+        to += sprintf(to, "%x%s", group[i], i < 7 ? ":" : "");
+    }
+}
+
+/* The text for an address, in the n bytes at `to`. */
+export extern const char *inet_ntop(int family, const void *from, char *to,
+                           unsigned n)
+{
+    char text[INET6_ADDRSTRLEN];
+    const char *a = from;
+
+    if (family == AF_INET)
+    {
+        sprintf(text, "%d.%d.%d.%d", a[0], a[1], a[2], a[3]);
+    }
+    else if (family == AF_INET6)
+    {
+        write_ipv6(a, text);
+    }
+    else
+    {
+        errno = EAFNOSUPPORT;
+        return NULL;
+    }
+    if (strlen(text) >= n)
+    {
+        errno = ENOSPC;
+        return NULL;
+    }
+    return strcpy(to, text);
+}

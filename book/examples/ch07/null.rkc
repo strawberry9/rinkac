@@ -1,0 +1,20 @@
+// A pointer that is used without asking whether it points to anything.
+import std;
+
+// The first negative number of the array, or NULL.
+const int *first_negative(const int[] a)
+{
+    for (size_t i = 0; i < len(a); i++)
+        if (a[i] < 0)
+            return &a[i];
+    return NULL;
+}
+
+int main(void)
+{
+    int gains[] = { 12, 5, 30 };
+    const int *loss = first_negative(gains);
+
+    printf("the first loss was %v\n", *loss);
+    return 0;
+}

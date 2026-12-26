@@ -1,0 +1,3 @@
+fall.rkc:11:5: error: the case before this one goes on here: end it by 'break;', or by 'fallthrough;' if that is meant
+    case 7:
+    ^

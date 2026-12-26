@@ -1,0 +1,79 @@
+/* std::stdc::math::classes - what kind of number a double is
+ *
+ * C has macros for these.  They are not in glibc under their names, so the
+ * programs linked with that get them from libtext.a. */
+
+export const double INFINITY = __builtin_huge_val();
+export const double NAN = -(__builtin_huge_val() - __builtin_huge_val());
+
+export int isnan(double x)
+{
+    return x != x;
+}
+export int isinf(double x)
+{
+    return x == INFINITY || x == -INFINITY;
+}
+export int isfinite(double x)
+{
+    return x - x == 0;
+}
+
+/* Does x have a minus sign?  That includes -0.0. */
+export int signbit(double x)
+{
+    return *(const long *)&x < 0;
+}
+
+export enum { FP_NAN, FP_INFINITE, FP_ZERO, FP_SUBNORMAL, FP_NORMAL };
+
+/* What ilogb returns for 0 and for no number. */
+export const int FP_ILOGB0 = INT_MIN, FP_ILOGBNAN = INT_MIN;
+
+/* Errors are reported in errno, and not by the flags of <fenv.h>. */
+export enum { MATH_ERRNO = 1, MATH_ERREXCEPT = 2 };
+export const int math_errhandling = MATH_ERRNO;
+
+/* One of the five above */
+export int fpclassify(double x)
+{
+    if (x != x)
+        return FP_NAN;
+    if (x - x != 0)
+        return FP_INFINITE;
+    if (x == 0)
+        return FP_ZERO;
+    return x > -DBL_MIN && x < DBL_MIN ? FP_SUBNORMAL : FP_NORMAL;
+}
+
+export int isnormal(double x)
+{
+    return fpclassify(x) == FP_NORMAL;
+}
+
+/* Comparisons under the names that C has for them; none is true of a
+ * NaN, except that two numbers are unordered if one is a NaN. */
+export int isgreater(double x, double y)
+{
+    return x > y;
+}
+export int isgreaterequal(double x, double y)
+{
+    return x >= y;
+}
+export int isless(double x, double y)
+{
+    return x < y;
+}
+export int islessequal(double x, double y)
+{
+    return x <= y;
+}
+export int islessgreater(double x, double y)
+{
+    return x < y || x > y;
+}
+export int isunordered(double x, double y)
+{
+    return x != x || y != y;
+}

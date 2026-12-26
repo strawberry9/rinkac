@@ -1,0 +1,17 @@
+/* std::stdc::random - pseudo-random numbers */
+
+export const int RAND_MAX = 2147483647;
+
+unsigned long seed = 1;
+
+export extern void srand(unsigned s)
+{
+    seed = s;
+}
+
+/* A 64-bit linear congruential generator, using its best bits. */
+export extern int rand(void)
+{
+    seed = seed * 6364136223846793005UL + 1442695040888963407UL;
+    return (int)(seed >> 33);
+}

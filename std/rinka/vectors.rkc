@@ -1,0 +1,12 @@
+/* std::rinka::vectors - what the operators do not say about vectors
+ *
+ * The compiler adds
+ *
+ *     vector_min(a, b), vector_max(a, b)
+ *     vector_sqrt(v)
+ *     vector_choose(m, a, b)
+ *     vector_signs(v) : int
+ *     vector_order(v, i, j, ...)
+ *     vector_convert(v, T)
+ *
+ * for vectors of the types that the language reference names for each. */

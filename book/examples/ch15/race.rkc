@@ -1,0 +1,35 @@
+// Four threads count in one variable, without care and with it.
+import std;
+
+enum { TIMES = 100000, THREADS = 4 };
+
+int careless, atomic, locked;
+pthread_mutex_t lock;
+
+void *count(void *unused)
+{
+    for (int i = 0; i < TIMES; i++)
+    {
+        careless++;
+        atomic_fetch_add(&atomic, 1);
+        pthread_mutex_lock(&lock);
+        locked++;
+        pthread_mutex_unlock(&lock);
+    }
+    return unused;
+}
+
+int main(void)
+{
+    pthread_t threads[THREADS];
+
+    for (int i = 0; i < THREADS; i++)
+        pthread_create(&threads[i], NULL, count, NULL);
+    for (int i = 0; i < THREADS; i++)
+        pthread_join(threads[i], NULL);
+    printf("it should be %v\n", THREADS * TIMES);
+    printf("careless: %v\n", careless < THREADS * TIMES ? "less than that" : "that, by luck");
+    printf("atomic:   %v\n", atomic);
+    printf("locked:   %v\n", locked);
+    return 0;
+}

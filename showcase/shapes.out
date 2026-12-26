@@ -1,0 +1,8 @@
+CIRCLE     area 3.141592653589793     perimeter 6.283185307179586
+RECTANGLE  area 10.0                  perimeter 13.0
+TRIANGLE   area 6.0                   perimeter 12.0
+3 shapes, total area 19.141592653589793, or 19.14
+
+RECTANGLE  area 0.020000000000000004  perimeter 0.6000000000000001
+TRIANGLE   area 600.0                 perimeter 120.0
+[exit 0]

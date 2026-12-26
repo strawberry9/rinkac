@@ -1,0 +1,223 @@
+/* std::posix::files - files by descriptor, as the operating system knows them
+ *
+ * A descriptor is a small number: 0, 1 and 2 are the standard input, output
+ * and error output.  There is no buffer in between; for text, the streams of
+ * std::stdc::io are simpler and faster.  Functions return -1 and set errno
+ * when they fail. */
+import std;
+import std::runtime::sys;
+
+export module sets "files/sets.rkc";
+export import std::posix::files::sets;
+
+export const int STDIN_FILENO = 0, STDOUT_FILENO = 1, STDERR_FILENO = 2;
+
+/* for open: one of the first three, and any of the others */
+export const int O_RDONLY = 0, O_WRONLY = 1, O_RDWR = 2, O_CREAT = 0o100,
+    O_EXCL = 0o200, O_NOCTTY = 0o400, O_TRUNC = 0o1000, O_APPEND = 0o2000,
+    O_NONBLOCK = 0o4000, O_DIRECTORY = 0o200000, O_NOFOLLOW = 0o400000,
+    O_CLOEXEC = 0o2000000, O_DSYNC = 0o10000, O_SYNC = 0o4010000;
+/* the bits of the first three, in what F_GETFL says */
+export const int O_ACCMODE = 3;
+
+export const int F_DUPFD = 0, F_GETFD = 1, F_SETFD = 2, F_GETFL = 3,
+    F_SETFL = 4, F_DUPFD_CLOEXEC = 1030, FD_CLOEXEC = 1;
+
+/* fcntl(fd, F_SETLK, &lock) locks a part of a file against other processes,
+ * and F_SETLKW waits until it can; F_GETLK says who has a lock in the way.
+ * C's struct flock; the function has the name without _t. */
+export struct flock
+{
+    short l_type;                  /* F_RDLCK, F_WRLCK or F_UNLCK */
+    short l_whence;                /* SEEK_SET, SEEK_CUR or SEEK_END */
+    long l_start, l_len;          /* a length of 0: up to the end */
+    int l_pid;
+};
+export const int F_GETLK = 5, F_SETLK = 6, F_SETLKW = 7;
+export const short F_RDLCK = 0, F_WRLCK = 1, F_UNLCK = 2;
+
+/* for flock */
+export const int LOCK_SH = 1, LOCK_EX = 2, LOCK_NB = 4, LOCK_UN = 8;
+
+/* write puts up to so many bytes into a pipe in one piece */
+export const int PIPE_BUF = 4096;
+
+/* for access */
+export const int F_OK = 0, X_OK = 1, W_OK = 2, R_OK = 4;
+
+/* With O_CREAT a third argument says who may do what, such as 0o644. */
+export extern nodiscard int open(const char *path, int flags, ...)
+{
+    va_list ap;
+    unsigned mode = 0;
+
+    if (flags & O_CREAT)
+    {
+        va_start(ap, flags);
+        mode = va_arg(ap, unsigned);
+        va_end(ap);
+    }
+    return (int)sysret(sys3(SYS_OPEN, (long)path, flags, mode));
+}
+
+/* The same for a path that begins in the directory `dir`, or in the current
+ * one with AT_FDCWD. */
+export extern nodiscard int openat(int dir, const char *path, int flags,
+                                  ...)
+{
+    va_list ap;
+    unsigned mode = 0;
+
+    if (flags & O_CREAT)
+    {
+        va_start(ap, flags);
+        mode = va_arg(ap, unsigned);
+        va_end(ap);
+    }
+    return (int)sysret(sys4(SYS_OPENAT, dir, (long)path, flags, mode));
+}
+
+export extern int close(int fd)
+{
+    return (int)sysret(sys1(SYS_CLOSE, fd));
+}
+
+/* These may read or write less than n; 0 from read is the end. */
+export extern nodiscard ptrdiff_t read(int fd, void *to, size_t n)
+{
+    return sysret(sys3(SYS_READ, fd, (long)to, (long)n));
+}
+export extern ptrdiff_t write(int fd, const void *from, size_t n)
+{
+    return sysret(sys3(SYS_WRITE, fd, (long)from, (long)n));
+}
+
+/* The same at a place in the file, which does not move the position. */
+export extern nodiscard ptrdiff_t pread(int fd, void *to, size_t n, long at)
+{
+    return sysret(sys4(SYS_PREAD, fd, (long)to, (long)n, at));
+}
+export extern ptrdiff_t pwrite(int fd, const void *from, size_t n, long at)
+{
+    return sysret(sys4(SYS_PWRITE, fd, (long)from, (long)n, at));
+}
+
+export extern long lseek(int fd, long off, int whence)
+{
+    return sysret(sys3(SYS_LSEEK, fd, off, whence));
+}
+
+export extern int ftruncate(int fd, long size)
+{
+    return (int)sysret(sys2(SYS_FTRUNCATE, fd, size));
+}
+
+/* Wait until what was written is on the disk. */
+export extern int fsync(int fd)
+{
+    return (int)sysret(sys1(SYS_FSYNC, fd));
+}
+
+export extern nodiscard int dup(int fd)
+{
+    return (int)sysret(sys1(SYS_DUP, fd));
+}
+export extern int dup2(int fd, int as)
+{
+    return (int)sysret(sys2(SYS_DUP2, fd, as));
+}
+
+/* What is written to ends[1] can be read from ends[0]. */
+export extern int pipe(int *ends)
+{
+    return (int)sysret(sys2(SYS_PIPE2, (long)ends, 0));
+}
+export extern int pipe2(int *ends, int flags)
+{
+    return (int)sysret(sys2(SYS_PIPE2, (long)ends, flags));
+}
+
+export extern int fcntl(int fd, int what, ...)
+{
+    va_list ap;
+    long arg;
+
+    va_start(ap, what);
+    arg = va_arg(ap, long);
+    va_end(ap);
+    return (int)sysret(sys3(SYS_FCNTL, fd, what, arg));
+}
+
+/* Lock a whole file against others that ask, until it is closed.  With
+ * LOCK_NB this does not wait, and fails with EAGAIN. */
+export extern int flock(int fd, int how)
+{
+    return (int)sysret(sys2(SYS_FLOCK, fd, how));
+}
+
+export extern int ioctl(int fd, unsigned long what, ...)
+{
+    va_list ap;
+    long arg;
+
+    va_start(ap, what);
+    arg = va_arg(ap, long);
+    va_end(ap);
+    return (int)sysret(sys3(SYS_IOCTL, fd, (long)what, arg));
+}
+
+/* How many bytes can be read at once, for an int; and with an int that is not
+ * 0, make every read and write return instead of waiting, as O_NONBLOCK. */
+export const unsigned long FIONREAD = 0x541b, FIONBIO = 0x5421;
+
+/* Is it a terminal? */
+export extern int isatty(int fd)
+{
+    char termios[64];
+
+    return sysret(sys3(SYS_IOCTL, fd, 0x5401, (long)termios)) == 0;
+}
+
+/* ---- waiting for several ---- */
+
+export struct pollfd
+{
+    int fd;
+    short events;                  /* what to wait for */
+    short revents;                 /* what there is */
+};
+
+export const short POLLIN = 1, POLLPRI = 2, POLLOUT = 4, POLLERR = 8,
+    POLLHUP = 16, POLLNVAL = 32;
+
+/* Wait until one of n descriptors is ready, for `ms` milliseconds or, if
+ * that is negative, forever.  Returns how many are. */
+export extern int poll(struct pollfd *fds, unsigned long n, int ms)
+{
+    return (int)sysret(sys3(SYS_POLL, (long)fds, (long)n, ms));
+}
+
+/* The same for the time *t, or forever if that is NULL; meanwhile only the
+ * signals of *set wait, unless that is NULL. */
+export extern int ppoll(struct pollfd *fds, unsigned long n, const struct timespec *t,
+                       const sigset_t *set)
+{
+    struct timespec left;
+
+    /* the system changes it to what is left */
+    if (t)
+        left = *t;
+    return (int)sysret(sys6(SYS_PPOLL, (long)fds, (long)n, t ? (long)&left : 0,
+                            (long)set, 8, 0));
+}
+
+/* Wait with three sets, of the descriptors below n that can be read,
+ * written or have something special, each of which may be NULL.  They become
+ * those that are ready, and *t the time that is left; without t, wait for
+ * ever. */
+export extern int select(int n, fd_set *in, fd_set *out, fd_set *special,
+                        struct timeval *t)
+{
+    return (int)sysret(sys6(SYS_SELECT, n, (long)in, (long)out, (long)special,
+                            (long)t, 0));
+}

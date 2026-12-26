@@ -1,0 +1,268 @@
+/* rinkafmt - lays out RinkaC source in the house style.  It changes nothing but
+ * white space, and makes sure of that before it writes. */
+import std;
+import tokens;
+import shape;
+import layout;
+import diff;
+import files;
+
+module tokens "tokens.rkc";
+module shape "shape.rkc";
+module spacing "spacing.rkc";
+module layout "layout.rkc";
+module diff "diff.rkc";
+module files "files.rkc";
+
+const int CHANGED = 1, BAD = 2, BROKEN = 3;          /* exit statuses */
+
+typedef enum { WRITE, CHECK, DIFF, STDOUT } Mode;
+
+Mode mode;
+bool backup, quiet;
+
+void usage(FILE *f)
+{
+    fprintf(f, "%s",
+            "usage: rinkafmt [options] PATH...\n"
+            "       rinkafmt [options] -       standard input to output\n"
+            "\n"
+            "Lays out RinkaC source in the house style.  A PATH is a file, or\n"
+            "a directory, which is searched for .rkc files; hidden ones and\n"
+            "those in build/ are left out.  Files are rewritten in place.\n"
+            "\n"
+            "  --check      write nothing; list the files that would change\n"
+            "  --diff       write nothing; show what would change\n"
+            "  --stdout     write the result to standard output (one file)\n"
+            "  --backup     keep the previous text as NAME.rkc.format.bak\n"
+            "  -q, --quiet  print only errors\n"
+            "  -h, --help   print this\n"
+            "\n"
+            "Exit status: 0 done; 1 --check or --diff found changes; 2 a\n"
+            "wrong option, or a file that cannot be read, written or\n"
+            "understood; 3 an error in rinkafmt, which leaves the file\n"
+            "alone.\n");
+}
+
+/* Have the comments a and b the same text, but for white space? */
+bool same_comment(const Token *a, const Token *b)
+{
+    int i = 0, k = 0;
+
+    for (;; i++, k++)
+    {
+        while (i < a->size && isspace(a->text[i]))
+            i++;
+        while (k < b->size && isspace(b->text[k]))
+            k++;
+        if (i == a->size || k == b->size)
+            return i == a->size && k == b->size;
+        if (a->text[i] != b->text[k])
+            return false;
+    }
+}
+
+/* The next comment, or the next other token. */
+const Token *next(const Source *s, int *i, bool comment)
+{
+    while (*i < s->count - 1 && (s->tokens[*i].kind == COMMENT) != comment)
+        ++*i;
+    return &s->tokens[(*i)++];
+}
+
+/* Has the new text the same tokens and comments? */
+bool is_same_program(const char *old, const char *new)
+{
+    Source a, b;
+    bool same = true;
+
+    read_tokens(&a, old);
+    read_tokens(&b, new);
+    same = !b.error && a.count == b.count;
+    for (int pass = 0; pass < 2; pass++)
+    {
+        for (int i = 0, k = 0; same && i < a.count && k < b.count;)
+        {
+            const Token *x = next(&a, &i, pass), *y = next(&b, &k, pass);
+
+            same = x->kind == y->kind
+                && (x->kind == COMMENT ? same_comment(x, y)
+                    : x->size == y->size
+                    && memcmp(x->text, y->text, x->size) == 0);
+        }
+    }
+    free(a.tokens);
+    free(b.tokens);
+    return same;
+}
+
+/* Format one text and do with it what the options say. */
+int format(const char *path, const char *text, size_t size,
+          bool is_file)
+{
+    Source s;
+    Text result;
+    int status = 0;
+    bool changes;
+
+    if (strlen(text) != size)
+    {
+        fprintf(stderr, "%s: error: a zero byte in the text\n", path);
+        return BAD;
+    }
+    read_tokens(&s, text);
+    if (!s.error)
+        find_shape(&s);
+    if (s.error)
+    {
+        fprintf(stderr, "%s:%d: error: %s\n", path, s.error_line, s.error);
+        free(s.tokens);
+        return BAD;
+    }
+    result = lay_out(&s);
+    free(s.tokens);
+    changes = result.size != size || memcmp(result.bytes, text, size) != 0;
+    if (changes && !is_same_program(text, result.bytes))
+    {
+        fprintf(stderr, "%s: rinkafmt would change more than the layout; "
+                "please report this\n", path);
+        status = BROKEN;
+    }
+    else if (mode == STDOUT || (mode == WRITE && !is_file))
+    {
+        fwrite(result.bytes, 1, result.size, stdout);
+    }
+    else if (changes && mode == WRITE)
+    {
+        if ((backup && !back_up(path, text[0..size]))
+            || !write_file(path, text_slice(&result)))
+        {
+            perror(path);
+            status = BAD;
+        }
+        else if (!quiet)
+        {
+            printf("%s\n", path);
+        }
+    }
+    else if (changes)
+    {
+        status = CHANGED;
+        if (mode == DIFF)
+            print_diff(path, text, result.bytes);
+        else if (!quiet)
+            printf("%s\n", path);
+    }
+    free(result.bytes);
+    return status;
+}
+
+int format_file(const char *path)
+{
+    bool is_file = strcmp(path, "-") != 0;
+    Text text = { NULL };
+    int status;
+
+    if (!(is_file ? read_file(path, &text) : read_all(stdin, &text)))
+    {
+        perror(path);
+        return BAD;
+    }
+    status = format(is_file ? path : "standard input", text.bytes, text.size,
+                    is_file);
+    text_free(&text);
+    return status;
+}
+
+void wrong(const char *message, const char *what)
+{
+    fprintf(stderr, "rinkafmt: %s%s\n", message, what);
+    exit(BAD);
+}
+
+void no_memory(void)
+{
+    fputs("rinkafmt: out of memory\n", stderr);
+    exit(BROKEN);
+}
+
+int main(int argc, char **argv)
+{
+    Paths files = { NULL };
+    int status = 0;
+    bool options = true;
+
+    at_no_memory(no_memory);
+
+    for (int i = 1; i < argc; i++)
+    {
+        const char *s = argv[i];
+
+        if (!options || s[0] != '-' || !s[1])
+        {
+            if (!is_directory(s))
+            {
+                add_path(&files, argv[i]);
+            }
+            else if (!find_files(&files, s))
+            {
+                fprintf(stderr, "%s: cannot read all of this directory\n", s);
+                status = BAD;
+            }
+        }
+        else if (strcmp(s, "--") == 0)
+        {
+            options = false;
+        }
+        else if (strcmp(s, "--check") == 0)
+        {
+            mode = CHECK;
+        }
+        else if (strcmp(s, "--diff") == 0)
+        {
+            mode = DIFF;
+        }
+        else if (strcmp(s, "--stdout") == 0)
+        {
+            mode = STDOUT;
+        }
+        else if (strcmp(s, "--backup") == 0)
+        {
+            backup = true;
+        }
+        else if (strcmp(s, "-q") == 0 || strcmp(s, "--quiet") == 0)
+        {
+            quiet = true;
+        }
+        else if (strcmp(s, "-h") == 0 || strcmp(s, "--help") == 0)
+        {
+            usage(stdout);
+            return 0;
+        }
+        else
+        {
+            wrong("unknown option ", s);
+        }
+    }
+    if (argc < 2)
+    {
+        usage(stderr);
+        return BAD;
+    }
+    if (files.count == 0 && !status)
+        wrong("there are no files to format", "");
+    if (mode == STDOUT && files.count > 1)
+        wrong("--stdout is for one file", "");
+    for (int i = 0; i < files.count; i++)
+    {
+        int result = format_file(files.path[i]);
+
+        status = result > status ? result : status;
+    }
+    if (fflush(stdout) != 0)
+    {
+        perror("standard output");
+        return BAD;
+    }
+    return status;
+}

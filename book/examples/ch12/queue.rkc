@@ -1,0 +1,62 @@
+// A queue of print jobs.
+import std;
+
+typedef struct Job Job;
+struct Job
+{
+    const char *name;
+    int pages;
+    Job *next;
+};
+
+typedef struct
+{
+    Job *first, *last;
+} Queue;
+
+void add(Queue *q, const char *name, int pages)
+{
+    Job *job = need(sizeof *job);
+
+    job->name = name;
+    job->pages = pages;
+    if (q->last)
+        q->last->next = job;
+    else
+        q->first = job;
+    q->last = job;
+}
+
+// Takes the first job off the queue; the caller frees it.  NULL if there is none.
+Job *next_job(Queue *q)
+{
+    Job *job = q->first;
+
+    if (job)
+    {
+        q->first = job->next;
+        if (!q->first)
+            q->last = NULL;
+    }
+    return job;
+}
+
+int main(void)
+{
+    Queue q = { NULL, NULL };
+    Job *job;
+    int minute = 0;
+
+    add(&q, "letter", 2);
+    add(&q, "thesis", 120);
+    add(&q, "ticket", 1);
+    while ((job = next_job(&q)) != NULL)
+    {
+        minute += (job->pages + 29) / 30;    // thirty pages a minute
+        printf("%-8s %3d pages, ready after %v min\n", job->name, job->pages, minute);
+        if (job->pages > 100)
+            add(&q, "invoice", 3);    // comes in while the long one prints
+        free(job);
+    }
+    return 0;
+}

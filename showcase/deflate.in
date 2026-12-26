@@ -1,0 +1,29 @@
+What deflate.rkc does to this text
+
+A text says many things more than once. This one says "the" and "bytes" and
+"a pair of numbers" again and again, and a packer makes use of that in two
+steps.
+
+The first step looks for repetitions. Where the next bytes have been there
+before, not more than 32768 bytes back, they are not written again: in their
+place stands a pair of numbers, how many bytes are repeated and how far back
+they begin. Three bytes is the least that is worth a pair of numbers, and 258
+the most that one pair of numbers can stand for. To find the repetitions
+quickly, every place of the text is entered in a table under its next three
+bytes, so that the search only looks at places that begin with the same three
+bytes.
+
+The second step writes what is left, the single bytes and the pairs of
+numbers, with codes of different lengths: what is frequent gets a short code,
+what is rare a long one. No code is the beginning of another one, so the
+reader knows where each code ends without being told. The lengths of the
+codes are made for each block of the text, and are written in front of the
+block, packed in the same way once more.
+
+A block can also be written with codes that are fixed, which saves the room
+for their lengths and is better for a few bytes, or as it is, which is better
+for bytes in which nothing is repeated and nothing is frequent.
+
+Around all this gzip puts ten bytes in front, and at the end a sum of all the
+bytes that were packed and their number, so that the reader can tell whether
+it has got back what the writer had.

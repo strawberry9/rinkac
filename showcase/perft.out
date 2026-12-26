@@ -1,0 +1,72 @@
+The beginning of a game
+     r n b q k b n r
+     p p p p p p p p
+     . . . . . . . .
+     . . . . . . . .
+     . . . . . . . .
+     . . . . . . . .
+     P P P P P P P P
+     R N B Q K B N R
+    1 move: 20
+    2 moves: 400
+    3 moves: 8902
+    4 moves: 197281
+    5 moves: 4865609
+
+Everything at once: castling, pins, pawns about to become queens
+     r . . . k . . r
+     p . p p q p b .
+     b n . . p n p .
+     . . . P N . . .
+     . p . . P . . .
+     . . N . . Q . p
+     P P P B B P P P
+     R . . . K . . R
+    1 move: 48
+    2 moves: 2039
+    3 moves: 97862
+
+Few pieces, and kings that pawns uncover when they take in passing
+     . . . . . . . .
+     . . p . . . . .
+     . . . p . . . .
+     K P . . . . . r
+     . R . . . p . k
+     . . . . . . . .
+     . . . . P . P .
+     . . . . . . . .
+    1 move: 14
+    2 moves: 191
+    3 moves: 2812
+    4 moves: 43238
+    5 moves: 674624
+
+A king in check, and pawns before the last row
+     r . . . k . . r
+     P p p p . p p p
+     . b . . . n b N
+     n P . . . . . .
+     B B P . P . . .
+     q . . . . N . .
+     P p . P . . P P
+     R . . Q . R K .
+    1 move: 6
+    2 moves: 264
+    3 moves: 9467
+    4 moves: 422333
+
+A pawn that takes and becomes a knight, with check
+     r n b q . k . r
+     p p . P b p p p
+     . . p . . . . .
+     . . . . . . . .
+     . . B . . . . .
+     . . . . . . . .
+     P P P . N n P P
+     R N B Q K . . R
+    1 move: 44
+    2 moves: 1486
+    3 moves: 62379
+
+all numbers are the known ones
+[exit 0]

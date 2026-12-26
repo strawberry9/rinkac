@@ -1,0 +1,802 @@
+/* std::stdc::io - streams and formatted input and output */
+import std;
+import std::runtime::sys;
+import std::runtime::locks;
+import std::stdc::process::exit_streams;
+
+export module format "io/format.rkc";
+export module scan "io/scan.rkc";
+
+export import std::stdc::io::format;
+export import std::stdc::io::scan;
+
+/* A stream.  Its members are std's own. */
+export typedef struct FILE FILE;
+struct FILE
+{
+    int fd;
+    int flags;
+    int mode;                 /* _IOFBF and so on, or -1 if undecided */
+    int nunget;
+    char *buf;
+    size_t size;
+    char *pos, *end;            /* unread data, or room for output */
+    char unget[8];
+    char tiny[8];               /* buffer of an unbuffered stream */
+    Monitor monitor;          /* for one thread at a time */
+    FILE *next;
+};
+
+export typedef struct
+{
+    long offset;
+    long state;
+} fpos_t;
+
+export const int _IOFBF = 0, _IOLBF = 1, _IONBF = 2;
+export const int BUFSIZ = 8192;
+export const int EOF = -1;
+export const int FOPEN_MAX = 16;
+export const int FILENAME_MAX = 4096;
+export const int SEEK_SET = 0, SEEK_CUR = 1, SEEK_END = 2;
+
+/* FILE's flags */
+enum
+{
+    F_READ = 1, F_WRITE = 2,  /* allowed directions */
+    F_APPEND = 4,
+    F_EOF = 8, F_ERR = 16,
+    F_RD = 32, F_WR = 64,     /* current direction */
+    F_OWNBUF = 128,           /* buffer came from malloc */
+    F_STATIC = 256,           /* not from malloc */
+    F_STR = 512               /* a string, for sprintf and sscanf */
+};
+
+char in_buf[BUFSIZ], out_buf[BUFSIZ];
+
+FILE standard[3] = {
+    { 0, F_READ | F_STATIC, -1, 0, in_buf, BUFSIZ },
+    { 1, F_WRITE | F_STATIC, -1, 0, out_buf, BUFSIZ },
+    { 2, F_WRITE | F_STATIC, _IONBF }
+};
+export extern FILE *stdin = &standard[0];
+export extern FILE *stdout = &standard[1];
+export extern FILE *stderr = &standard[2];
+FILE *open_files;
+
+Monitor list;                 /* for open_files */
+
+/* A function that uses a stream more than once has it for itself. */
+void begin(FILE *f)
+{
+    if (threaded && !(f->flags & F_STR))
+        enter(&f->monitor);
+}
+void end(FILE *f)
+{
+    if (threaded && !(f->flags & F_STR))
+        leave(&f->monitor);
+}
+
+/* ---- buffers ---- */
+
+/* Write what is pending.  No thread that waits for input is in the way. */
+int flush_output(FILE *f)
+{
+    int r;
+
+    if (!(f->flags & F_WR))
+        return 0;
+    begin(f);
+    r = f->flags & F_WR ? flush_stream(f) : 0;
+    end(f);
+    return r;
+}
+
+void flush_all(void)
+{
+    fflush(NULL);
+}
+
+/* Settle buffering on first use. */
+void prepare(FILE *f)
+{
+    char termios[64];
+
+    exit_streams = flush_all;
+    if (f->mode < 0)
+        f->mode = f != &standard[0]
+            && sys3(SYS_IOCTL, f->fd, 0x5401, (long)termios) == 0   /* a tty? */
+            ? _IOLBF : _IOFBF;
+    if (f->mode != _IONBF && !f->buf)
+    {
+        f->buf = malloc(BUFSIZ);
+        f->size = BUFSIZ;
+        if (f->buf)
+            f->flags |= F_OWNBUF;
+        else
+            f->mode = _IONBF;
+    }
+    if (f->mode == _IONBF && !f->buf)
+    {
+        f->buf = f->tiny;
+        f->size = 1;
+    }
+}
+
+int write_out(FILE *f, const char *p, size_t n)
+{
+    long r;
+
+    while (n > 0)
+    {
+        r = sys3(SYS_WRITE, f->fd, (long)p, (long)n);
+        if (r == -EINTR)
+            continue;
+        if (sysret(r) < 0)
+        {
+            f->flags |= F_ERR;
+            return EOF;
+        }
+        p += r;
+        n -= (size_t)r;
+    }
+    return 0;
+}
+
+/* Write out pending output, or forget buffered input. */
+int flush_stream(FILE *f)
+{
+    int r;
+    long back;
+
+    r = 0;
+    if (f->flags & F_WR)
+    {
+        r = write_out(f, f->buf, (size_t)(f->pos - f->buf));
+        f->pos = f->buf;
+        f->end = f->buf + f->size;
+    }
+    else if (f->flags & F_RD)
+    {
+        back = f->end - f->pos + f->nunget;
+        if (back)
+            sys3(SYS_LSEEK, f->fd, -back, SEEK_CUR);
+        f->nunget = 0;
+        f->pos = f->end = f->buf;
+        f->flags &= ~F_RD;
+    }
+    return r;
+}
+
+int begin_write(FILE *f)
+{
+    if (!(f->flags & F_WRITE))
+    {
+        errno = EBADF;
+        f->flags |= F_ERR;
+        return EOF;
+    }
+    if (f->flags & F_RD)
+        flush_stream(f);
+    prepare(f);
+    f->flags |= F_WR;
+    f->pos = f->buf;
+    f->end = f->buf + f->size;
+    return 0;
+}
+
+int refill(FILE *f)
+{
+    long r;
+    FILE *out;
+
+    if (f->flags & F_STR)
+    {
+        f->flags |= F_EOF;
+        return EOF;
+    }
+    if (!(f->flags & F_READ))
+    {
+        errno = EBADF;
+        f->flags |= F_ERR;
+        return EOF;
+    }
+    if (f->flags & F_WR)
+    {
+        flush_stream(f);
+        f->flags &= ~F_WR;
+    }
+    prepare(f);
+    f->flags |= F_RD;
+    f->pos = f->end = f->buf;
+    if (f->flags & F_EOF)
+        return EOF;
+    out = &standard[1];          /* show prompts before waiting */
+    if ((f->mode != _IOFBF || f == &standard[0]) && out->mode == _IOLBF)
+        flush_output(out);
+    do
+        r = sys3(SYS_READ, f->fd, (long)f->buf, (long)f->size);
+    while (r == -EINTR);
+    if (r <= 0)
+    {
+        f->flags |= r < 0 ? F_ERR : F_EOF;
+        sysret(r);
+        return EOF;
+    }
+    f->end = f->buf + r;
+    return *f->pos++;
+}
+
+int next_byte(FILE *f)
+{
+    if (f->nunget)
+        return f->unget[--f->nunget];
+    if (f->pos < f->end && !(f->flags & F_WR))
+        return *f->pos++;
+    return refill(f);
+}
+
+void push_back(int c, FILE *f)
+{
+    if (c != EOF && f->nunget < (int)sizeof f->unget)
+    {
+        f->unget[f->nunget++] = (char)c;
+        f->flags &= ~F_EOF;
+    }
+}
+
+/* ---- opening and closing ---- */
+
+/* The mode of fopen as what open takes.  An `x` is C11's: the file is made
+ * here, and one that exists already is an error.  With "r" no file is made
+ * and the `x` says nothing, as in the C libraries of Linux. */
+int parse_mode(const char *mode, int *flags)
+{
+    int plus, only_new;
+    const char *p;
+
+    plus = only_new = 0;
+    for (p = mode; *p; p++)
+    {
+        if (*p == '+')
+            plus = 1;
+        if (*p == 'x' && p > mode)
+            only_new = O_EXCL;
+    }
+    switch (mode[0])
+    {
+    case 'r':
+        *flags = plus ? F_READ | F_WRITE : F_READ;
+        return plus ? O_RDWR : O_RDONLY;
+    case 'w':
+        *flags = plus ? F_READ | F_WRITE : F_WRITE;
+        return (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_TRUNC | only_new;
+    case 'a':
+        *flags = (plus ? F_READ | F_WRITE : F_WRITE) | F_APPEND;
+        return (plus ? O_RDWR : O_WRONLY) | O_CREAT | O_APPEND | only_new;
+    }
+    errno = EINVAL;
+    return -1;
+}
+
+/* Attach an open descriptor to the unused stream f, or to a new one. */
+FILE *new_stream(int fd, int flags, FILE *f)
+{
+    if (!f)
+    {
+        f = malloc(sizeof *f);
+        if (!f)
+            return NULL;
+        memset(f, 0, sizeof *f);
+        f->mode = -1;
+        enter(&list);
+        f->next = open_files;
+        open_files = f;
+        leave(&list);
+    }
+    f->fd = fd;
+    f->flags = flags | (f->flags & (F_OWNBUF | F_STATIC));
+    f->pos = f->end = f->buf;
+    f->nunget = 0;
+    return f;
+}
+
+FILE *open_stream(const char *path, const char *mode, FILE *f)
+{
+    int how, flags;
+    long fd;
+
+    how = parse_mode(mode, &flags);
+    if (how < 0)
+        return NULL;
+    fd = sysret(sys3(SYS_OPEN, (long)path, how, 0o666));
+    if (fd < 0)
+        return NULL;
+    /* all that "a" writes goes to the end, so that is where ftell begins:
+     * 0 says that the file is empty */
+    if ((flags & (F_APPEND | F_READ)) == F_APPEND)
+        sys3(SYS_LSEEK, fd, 0, SEEK_END);
+    f = new_stream((int)fd, flags, f);
+    if (!f)
+        sys1(SYS_CLOSE, fd);
+    return f;
+}
+
+export extern nodiscard FILE *fopen(const char *path, const char *mode)
+{
+    return (FILE *)open_stream(path, mode, NULL);
+}
+
+int close_fd(FILE *f)
+{
+    int r;
+
+    r = flush_stream(f);
+    if (sysret(sys1(SYS_CLOSE, f->fd)) < 0)
+        r = EOF;
+    f->flags &= F_OWNBUF | F_STATIC;
+    f->pos = f->end = f->buf;
+    f->nunget = 0;
+    f->fd = -1;
+    return r;
+}
+
+void destroy(FILE *f)
+{
+    FILE **p;
+
+    if (f->flags & F_OWNBUF)
+        free(f->buf);
+    if (f->flags & F_STATIC)
+    {
+        f->flags = F_STATIC;
+        f->buf = NULL;
+        f->size = 0;
+        f->mode = -1;
+        return;
+    }
+    enter(&list);
+    for (p = &open_files; *p; p = &(*p)->next)
+        if (*p == f)
+        {
+            *p = f->next;
+            break;
+        }
+    leave(&list);
+    free(f);
+}
+
+export extern int fclose(FILE *f)
+{
+    int r;
+
+    begin(f);
+    r = close_fd(f);
+    end(f);
+    destroy(f);
+    return r;
+}
+
+export extern FILE *freopen(const char *path, const char *mode, FILE *f)
+{
+    if (f->fd >= 0)
+        close_fd(f);
+    if (!open_stream(path, mode, f))
+    {
+        destroy(f);
+        return NULL;
+    }
+    return f;
+}
+
+export extern int fflush(FILE *f)
+{
+    int r;
+
+    if (f)
+        return flush_output(f);
+    r = flush_output(&standard[1]);
+    enter(&list);
+    for (f = open_files; f; f = f->next)
+        if (flush_output(f) != 0)
+            r = EOF;
+    leave(&list);
+    return r;
+}
+
+export extern int setvbuf(FILE *f, char *buf, int mode, size_t size)
+{
+    if (mode < _IOFBF || mode > _IONBF)
+        return -1;
+    if (f->flags & (F_RD | F_WR))     /* too late; allowed to fail */
+    {
+        if (flush_stream(f) != 0)
+            return -1;
+        f->flags &= ~(F_RD | F_WR);
+    }
+    if (f->flags & F_OWNBUF)
+        free(f->buf);
+    f->flags &= ~F_OWNBUF;
+    f->mode = mode;
+    f->buf = NULL;
+    f->size = 0;
+    if (mode != _IONBF && buf && size > 0)
+    {
+        f->buf = buf;
+        f->size = size;
+    }
+    f->pos = f->end = f->buf;
+    return 0;
+}
+
+export extern void setbuf(FILE *f, char *buf)
+{
+    setvbuf(f, buf, buf ? _IOFBF : _IONBF, BUFSIZ);
+}
+
+/* ---- output ---- */
+
+export extern int fputc(int c, FILE *f)
+{
+    begin(f);
+    defer end(f);
+    if (!(f->flags & F_WR) && begin_write(f) != 0)
+        return EOF;
+    if (f->pos == f->end && flush_stream(f) != 0)
+        return EOF;
+    *f->pos++ = (char)c;
+    if (f->mode != _IOFBF && (f->mode == _IONBF || (char)c == '\n')
+        && flush_stream(f) != 0)
+        return EOF;
+    return (char)c;
+}
+
+size_t write_bytes(FILE *f, const char *s, size_t n)
+{
+    size_t i;
+
+    if (f->flags & F_STR)
+    {
+        memcpy(f->pos, s, n);
+        f->pos += n;
+        return n;
+    }
+    if (n == 0)
+        return 0;
+    if (!(f->flags & F_WR) && begin_write(f) != 0)
+        return 0;
+    if (n > (size_t)(f->end - f->pos) || f->mode == _IONBF)
+    {
+        if (flush_stream(f) != 0)
+            return 0;
+        if (n >= f->size)
+            return write_out(f, s, n) == 0 ? n : 0;
+    }
+    memcpy(f->pos, s, n);
+    f->pos += n;
+    if (f->mode == _IOLBF)
+        for (i = n; i > 0; i--)
+            if (s[i - 1] == '\n')
+                return flush_stream(f) == 0 ? n : 0;
+    return n;
+}
+
+export extern size_t fwrite(const void *p, size_t size, size_t n, FILE *f)
+{
+    size_t total;
+
+    total = size * n;
+    if (total == 0)
+        return 0;
+    begin(f);
+    defer end(f);
+    return write_bytes(f, p, total) == total ? n : 0;
+}
+
+export extern int fputs(const char *s, FILE *f)
+{
+    size_t n;
+
+    n = strlen(s);
+    begin(f);
+    defer end(f);
+    return write_bytes(f, s, n) == n ? 0 : EOF;
+}
+
+export extern int puts(const char *s)
+{
+    begin(stdout);
+    defer end(stdout);
+    return fputs(s, stdout) == EOF || fputc('\n', stdout) == EOF ? EOF : 0;
+}
+
+/* Most often the character has room in the buffer and nothing else is to be
+ * done: then putc does not go through all that fputc looks at. */
+export extern int putc(int c, FILE *f)
+{
+    if (!threaded && f->flags & F_WR && f->mode == _IOFBF && f->pos < f->end)
+        return *f->pos++ = (char)c;
+    return fputc(c, f);
+}
+export extern int putchar(int c)
+{
+    return putc(c, stdout);
+}
+
+/* ---- input ---- */
+
+export extern int fgetc(FILE *f)
+{
+    begin(f);
+    defer end(f);
+    return next_byte(f);
+}
+/* And most often the next character is in the buffer. */
+export extern int getc(FILE *f)
+{
+    if (!threaded && !f->nunget && f->pos < f->end && !(f->flags & F_WR))
+        return *f->pos++;
+    return fgetc(f);
+}
+export extern int getchar(void)
+{
+    return getc(&standard[0]);
+}
+
+export extern int ungetc(int c, FILE *f)
+{
+    begin(f);
+    defer end(f);
+    if (c == EOF || f->nunget == (int)sizeof f->unget)
+        return EOF;
+    if (f->flags & F_WR)
+    {
+        flush_stream(f);
+        f->flags &= ~F_WR;
+        f->pos = f->end = f->buf;
+    }
+    f->flags |= F_RD;
+    push_back(c, f);
+    return (char)c;
+}
+
+/* Take away the mark of an earlier error, which has to be put back, so that
+ * the mark says whether there is one from now on. */
+int only_new_errors(FILE *f)
+{
+    int before = f->flags & F_ERR;
+
+    f->flags &= ~F_ERR;
+    return before;
+}
+
+export extern nodiscard char *fgets(char *s, int n, FILE *f)
+{
+    char *p, *nl;
+    size_t have;
+    int c, before;
+
+    if (n < 1)
+        return NULL;
+    begin(f);
+    defer end(f);
+    p = s;
+    c = 0;
+    before = only_new_errors(f);
+    defer f->flags |= before;
+    while (--n > 0)
+    {
+        /* what the buffer has of the line, at once */
+        if (!f->nunget && f->pos < f->end && !(f->flags & F_WR))
+        {
+            have = (size_t)(f->end - f->pos);
+            if (have > (size_t)n)
+                have = (size_t)n;
+            nl = memchr(f->pos, '\n', have);
+            if (nl)
+                have = (size_t)(nl - f->pos) + 1;
+            memcpy(p, f->pos, have);
+            p += have;
+            f->pos += have;
+            if (nl)
+                break;
+            n -= (int)have - 1;
+            continue;
+        }
+        c = next_byte(f);
+        if (c == EOF)
+            break;
+        if ((*p++ = (char)c) == '\n')
+            break;
+    }
+    if (c == EOF && (p == s || (f->flags & F_ERR)))
+        return NULL;                  /* the array must stay unchanged */
+    *p = 0;
+    return s;
+}
+
+export extern nodiscard size_t fread(void *to, size_t size, size_t n, FILE *f)
+{
+    char *p, *own;
+    size_t left, k, room;
+    int c;
+
+    p = to;
+    left = size * n;
+    if (left == 0)
+        return 0;
+    begin(f);
+    defer end(f);
+    while (left > 0)
+    {
+        if (f->nunget == 0 && !(f->flags & F_WR) && f->pos < f->end)
+        {
+            k = (size_t)(f->end - f->pos);
+            if (k > left)
+                k = left;
+            memcpy(p, f->pos, k);
+            f->pos += k;
+            p += k;
+            left -= k;
+            continue;
+        }
+        if (f->nunget == 0 && f->buf && f->mode == _IOFBF && left >= f->size
+            && !(f->flags & F_WR))
+        {
+            /* what fills the buffer need not pass through it: lend the
+             * stream the place where it goes as its buffer */
+            own = f->buf;
+            room = f->size;
+            f->buf = p;
+            f->size = left;
+            c = refill(f);
+            k = c == EOF ? 0 : (size_t)(f->end - p);
+            f->buf = f->pos = f->end = own;
+            f->size = room;
+            if (k == 0)
+                break;
+            p += k;
+            left -= k;
+            continue;
+        }
+        c = next_byte(f);
+        if (c == EOF)
+            break;
+        *p++ = (char)c;
+        left--;
+    }
+    return (size * n - left) / size;
+}
+
+/* getdelim of POSIX; it is here because it looks into the buffer. */
+ptrdiff_t read_until(char **line, size_t *size, int stop, FILE *f)
+{
+    size_t n = 0, have, more;
+    int c = 0, before;
+    char *p, *at;
+
+    begin(f);
+    defer end(f);
+    before = only_new_errors(f);
+    defer f->flags |= before;
+    if (!*line)
+        *size = 0;
+    for (;;)
+    {
+        /* what the buffer has of the line, at once, or else one byte */
+        have = 0;
+        at = NULL;
+        if (!f->nunget && f->pos < f->end && !(f->flags & F_WR))
+        {
+            have = (size_t)(f->end - f->pos);
+            at = memchr(f->pos, stop, have);
+            if (at)
+                have = (size_t)(at - f->pos) + 1;
+        }
+        else
+        {
+            c = next_byte(f);
+            if (c == EOF && (n == 0 || (f->flags & F_ERR)))
+                return -1;
+        }
+        if (n + have + 1 >= *size)
+        {
+            more = *size < 60 ? 120 : 2 * *size;
+            if (more < n + have + 2)
+                more = n + have + 2;
+            p = realloc(*line, more);
+            if (!p)
+            {
+                f->flags |= F_ERR;
+                return -1;
+            }
+            *line = p;
+            *size = more;
+        }
+        if (have)
+        {
+            memcpy(*line + n, f->pos, have);
+            f->pos += have;
+            n += have;
+            if (at)
+                break;
+            continue;
+        }
+        if (c != EOF)
+            (*line)[n++] = (char)c;
+        if (c == EOF || c == (char)stop)
+            break;
+    }
+    (*line)[n] = 0;
+    return (ptrdiff_t)n;
+}
+
+/* ---- positioning ---- */
+
+export extern int fseek(FILE *f, long off, int whence)
+{
+    begin(f);
+    defer end(f);
+    /* leaving read mode moves the file offset back to the logical one, so
+     * that SEEK_CUR works; the other two do not ask where it is */
+    if (f->flags & F_WR || (f->flags & F_RD && whence == SEEK_CUR))
+        if (flush_stream(f) != 0)
+            return -1;
+    if (sysret(sys3(SYS_LSEEK, f->fd, off, whence)) < 0)
+        return -1;
+    f->nunget = 0;
+    f->flags &= ~(F_RD | F_WR | F_EOF);
+    f->pos = f->end = f->buf;
+    return 0;
+}
+
+export extern long ftell(FILE *f)
+{
+    long r;
+
+    begin(f);
+    defer end(f);
+    if ((f->flags & F_WR) && flush_stream(f) != 0)
+        return -1;
+    r = sysret(sys3(SYS_LSEEK, f->fd, 0, SEEK_CUR));
+    if (r >= 0 && (f->flags & F_RD))
+        r -= f->end - f->pos + f->nunget;
+    return r;
+}
+
+export extern void rewind(FILE *f)
+{
+    fseek(f, 0, SEEK_SET);
+    (f)->flags &= ~F_ERR;
+}
+
+export extern int fgetpos(FILE *f, fpos_t *pos)
+{
+    long r;
+
+    r = ftell(f);
+    if (r < 0)
+        return -1;
+    memset(pos, 0, sizeof *pos);
+    pos->offset = r;
+    return 0;
+}
+
+export extern int fsetpos(FILE *f, const fpos_t *pos)
+{
+    return fseek(f, pos->offset, SEEK_SET);
+}
+
+export extern void clearerr(FILE *f)
+{
+    (f)->flags &= ~(F_EOF | F_ERR);
+}
+export extern int feof(FILE *f)
+{
+    return ((f)->flags & F_EOF) != 0;
+}
+export extern int ferror(FILE *f)
+{
+    return ((f)->flags & F_ERR) != 0;
+}

@@ -1,0 +1,32 @@
+// Rainfall in millimetres: a row for each year, a column for each quarter.
+import std;
+
+int total(const int[] numbers)
+{
+    int sum = 0;
+
+    for (size_t i = 0; i < len(numbers); i++)
+        sum += numbers[i];
+    return sum;
+}
+
+int main(void)
+{
+    const int rain[3][4] = {
+        { 180, 140, 95, 210 },
+        { 200, 110, 60, 190 },
+        { 150, 160, 120, 230 }
+    };
+
+    for (int year = 0; year < len(rain); year++)
+        printf("year %v: %v mm\n", year + 1, total(rain[year]));
+    for (int quarter = 0; quarter < len(rain[0]); quarter++)
+    {
+        int sum = 0;
+
+        for (int year = 0; year < len(rain); year++)
+            sum += rain[year][quarter];
+        printf("quarter %v: %.1f mm on average\n", quarter + 1, (double)sum / len(rain));
+    }
+    return 0;
+}

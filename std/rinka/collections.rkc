@@ -1,0 +1,277 @@
+/* std::rinka::collections - a value for each text
+ *
+ * A Map finds a value by a text, its key.  A Map of zeros is an empty one:
+ *
+ *     Map counts = { 0 };
+ *     int *n = map_add(&counts, word, sizeof *n);
+ *     ++*n;
+ *     ...
+ *     map_free(&counts);
+ *
+ * Each key and its value have a block of their own, which stays where it is
+ * until the key is removed.  They are in a list in the order in which they
+ * were added, and that is the order in which map_first and map_next give
+ * them: it does not depend on the hashes, which differ each time the program
+ * runs, so that nobody can prepare keys that all have the same.
+ *
+ * The table has the hashes and points to the blocks.  A key that is not where
+ * its hash says is in the next free place after it, and removing one moves
+ * those behind it back.  Like the functions of std::rinka::memory::lists,
+ * these do not return without memory. */
+import std;
+
+export typedef struct MapItem MapItem;
+export struct MapItem
+{
+    const char[] key;            /* its ptr is a string as well */
+    void *value;
+    MapItem *before, *next;
+};
+
+typedef struct
+{
+    unsigned long hash;
+    MapItem *item;                    /* NULL if it is free */
+} Place;
+
+export typedef struct
+{
+    size_t count;
+    size_t size;                       /* of a value */
+    MapItem *first, *last;
+    Place *places;
+    size_t room;                       /* a power of two, or 0 */
+    unsigned long seed;
+} Map;
+
+/* The values begin where any type can, behind the item. */
+const size_t HEAD = (sizeof(MapItem) + 15) & ~(size_t)15;
+
+/* ---- hashes ---- */
+
+const unsigned long ODD1 = 0xa0761d6478bd642f, ODD2 = 0xe7037ed1a0b428db;
+
+unsigned long mix(unsigned long a, unsigned long b)
+{
+    unsigned __int128 product = (unsigned __int128)a * b;
+
+    return (unsigned long)product ^ (unsigned long)(product >> 64);
+}
+
+unsigned long read8(const char *p)
+{
+    unsigned long v;
+
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+
+unsigned long read4(const char *p)
+{
+    unsigned v;
+
+    memcpy(&v, p, sizeof v);
+    return v;
+}
+
+unsigned long hash(const char[] key, unsigned long seed)
+{
+    const char *p = key.ptr;
+    size_t n = key.len;
+    unsigned long a = 0, b = 0;
+
+    for (; n > 16; n -= 16)
+    {
+        seed = mix(read8(p) ^ ODD1, read8(p + 8) ^ seed);
+        p += 16;
+    }
+    if (n >= 8)
+    {
+        a = read8(p);
+        b = read8(p + n - 8);
+    }
+    else if (n >= 4)
+    {
+        a = read4(p);
+        b = read4(p + n - 4);
+    }
+    else if (n > 0)
+        a = (unsigned long)p[0] << 16 | (unsigned long)p[n / 2] << 8 | p[n - 1];
+    return mix(ODD2 ^ key.len, mix(a ^ ODD1, b ^ seed));
+}
+
+/* A number that differs each time the program runs; if the system has none,
+ * the maps work all the same. */
+unsigned long new_seed(void)
+{
+    unsigned long seed = ODD2;
+    int error = errno;
+
+    if (getentropy(&seed, sizeof seed) != 0)
+        errno = error;
+    return seed;
+}
+
+/* ---- the table ---- */
+
+/* The place of the key, or the free one where it belongs. */
+Place *find_place(const Map *m, const char[] key, unsigned long h)
+{
+    size_t mask = m->room - 1;
+
+    for (size_t i = (size_t)h & mask;; i = (i + 1) & mask)
+    {
+        Place *p = &m->places[i];
+
+        if (!p->item || (p->hash == h && slice_equal(p->item->key, key)))
+            return p;
+    }
+}
+
+/* Make the table twice as large; at least a quarter of it is always free. */
+void enlarge(Map *m)
+{
+    size_t room = m->room ? 2 * m->room : 16, mask = room - 1;
+    Place *places;
+
+    if (room > SIZE_MAX / sizeof(Place))
+        no_memory();
+    places = need(room * sizeof(Place));
+    for (size_t i = 0; i < m->room; i++)
+        if (m->places[i].item)
+        {
+            size_t at = (size_t)m->places[i].hash & mask;
+
+            while (places[at].item)
+                at = (at + 1) & mask;
+            places[at] = m->places[i];
+        }
+    if (!m->room)
+        m->seed = new_seed();
+    free(m->places);
+    m->places = places;
+    m->room = room;
+}
+
+/* ---- maps ---- */
+
+/* The value of the key, or NULL if the map does not have it. */
+export nodiscard void *map_find(const Map *m, const char[] key)
+{
+    MapItem *item;
+
+    if (m->count == 0)
+        return NULL;
+    item = find_place(m, key, hash(key, m->seed))->item;
+    return item ? item->value : NULL;
+}
+
+/* The value of the key, of `size` bytes, which is the same for all of a map.
+ * A key that is not in the map is added: the map copies it, and the bytes of
+ * its value are zero. */
+export void *map_add(Map *m, const char[] key, size_t size)
+{
+    MapItem *item;
+    Place *p;
+    unsigned long h;
+    char *text;
+
+    if (m->count == 0)
+        m->size = size;
+    else if (m->size != size)
+    {
+        fprintf(stderr, "map_add: a value of %v bytes for a map whose values "
+                "have %v\n", size, m->size);
+        abort();
+    }
+    if (m->count >= m->room / 4 * 3)
+        enlarge(m);
+    h = hash(key, m->seed);
+    p = find_place(m, key, h);
+    if (p->item)
+        return p->item->value;
+    if (size > SIZE_MAX / 4 || key.len > SIZE_MAX / 4)
+        no_memory();
+    item = need(HEAD + size + key.len + 1);
+    item->value = (char *)item + HEAD;
+    text = (char *)item + HEAD + size;
+    memcpy(text, key.ptr, key.len);
+    item->key = text[0..key.len];
+    item->before = m->last;
+    if (m->last)
+        m->last->next = item;
+    else
+        m->first = item;
+    m->last = item;
+    m->count++;
+    *p = (Place){ h, item };
+    return item->value;
+}
+
+/* Remove the key and its value.  False if the map does not have it. */
+export bool map_remove(Map *m, const char[] key)
+{
+    size_t mask = m->room - 1, hole;
+    MapItem *item;
+    Place *p;
+
+    if (m->count == 0)
+        return false;
+    p = find_place(m, key, hash(key, m->seed));
+    item = p->item;
+    if (!item)
+        return false;
+    hole = (size_t)(p - m->places);
+    for (size_t i = (hole + 1) & mask; m->places[i].item; i = (i + 1) & mask)
+    {
+        /* it can go to the hole if that is not before its first place */
+        if (((i - (size_t)m->places[i].hash) & mask) >= ((i - hole) & mask))
+        {
+            m->places[hole] = m->places[i];
+            hole = i;
+        }
+    }
+    m->places[hole].item = NULL;
+    if (item->before)
+        item->before->next = item->next;
+    else
+        m->first = item->next;
+    if (item->next)
+        item->next->before = item->before;
+    else
+        m->last = item->before;
+    m->count--;
+    free(item);
+    return true;
+}
+
+/* All items, in the order in which they were added:
+ *
+ *     for (MapItem *i = map_first(&m); i; i = map_next(i))
+ *         ...
+ *
+ * What is added meanwhile comes as well.  To remove the item i itself, ask
+ * for the next one first. */
+export MapItem *map_first(const Map *m)
+{
+    return m->first;
+}
+
+export MapItem *map_next(const MapItem *item)
+{
+    return item->next;
+}
+
+/* Give back the memory; the map is empty then and can be used again. */
+export void map_free(Map *m)
+{
+    MapItem *next;
+
+    for (MapItem *i = m->first; i; i = next)
+    {
+        next = i->next;
+        free(i);
+    }
+    free(m->places);
+    *m = (Map){ 0 };
+}

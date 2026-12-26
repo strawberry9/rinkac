@@ -1,0 +1,158 @@
+/* std::posix::fs::status - what is known about files, links, permissions */
+import std;
+import std::runtime::sys;
+
+/* C's struct stat; the functions have the name without _t. */
+export struct stat
+{
+    unsigned long st_dev;
+    unsigned long st_ino;
+    unsigned long st_nlink;
+    unsigned st_mode;                 /* the kind, and 0o777 the rights */
+    unsigned st_uid, st_gid;
+    unsigned pad;
+    unsigned long st_rdev;
+    long st_size;
+    long st_blksize;
+    long st_blocks;               /* of 512 bytes */
+    /* When it was read, written, and changed in any way, such as its rights:
+     * with nanoseconds, or in seconds as time() counts them. */
+    union
+    {
+        struct timespec st_atim;
+        long st_atime;
+    };
+    union
+    {
+        struct timespec st_mtim;
+        long st_mtime;
+    };
+    union
+    {
+        struct timespec st_ctim;
+        long st_ctime;
+    };
+    long reserved[3];
+};
+
+export extern int stat(const char *path, struct stat *to)
+{
+    return (int)sysret(sys2(SYS_STAT, (long)path, (long)to));
+}
+export extern int fstat(int fd, struct stat *to)
+{
+    return (int)sysret(sys2(SYS_FSTAT, fd, (long)to));
+}
+
+/* Of a symbolic link itself, not of what it points to. */
+export extern int lstat(const char *path, struct stat *to)
+{
+    return (int)sysret(sys2(SYS_LSTAT, (long)path, (long)to));
+}
+
+export extern int access(const char *path, int how)
+{
+    return (int)sysret(sys2(SYS_ACCESS, (long)path, how));
+}
+
+export extern int chmod(const char *path, unsigned mode)
+{
+    return (int)sysret(sys2(SYS_CHMOD, (long)path, mode));
+}
+export extern int fchmod(int fd, unsigned mode)
+{
+    return (int)sysret(sys2(SYS_FCHMOD, fd, mode));
+}
+export extern unsigned umask(unsigned mask)
+{
+    return (unsigned)sys1(SYS_UMASK, mask);
+}
+
+/* Give the file to another user and group; -1 leaves one as it is. */
+export extern int chown(const char *path, unsigned user, unsigned group)
+{
+    return (int)sysret(sys3(SYS_CHOWN, (long)path, user, group));
+}
+export extern int fchown(int fd, unsigned user, unsigned group)
+{
+    return (int)sysret(sys3(SYS_FCHOWN, fd, user, group));
+}
+export extern int lchown(const char *path, unsigned user, unsigned group)
+{
+    return (int)sysret(sys3(SYS_LCHOWN, (long)path, user, group));
+}
+
+export const int AT_FDCWD = -100, AT_SYMLINK_NOFOLLOW = 0x100,
+    AT_REMOVEDIR = 0x200;
+export const long UTIME_NOW = (1 << 30) - 1, UTIME_OMIT = (1 << 30) - 2;
+
+/* Set when a file was last read and last written, times[0] and times[1]; NULL
+ * is now, and so is UTIME_NOW as the tv_nsec of one, while UTIME_OMIT there
+ * leaves it.  dir is AT_FDCWD, or a directory where path begins. */
+export extern int utimensat(int dir, const char *path, const struct timespec *times,
+                           int flags)
+{
+    return (int)sysret(sys4(SYS_UTIMENSAT, dir, (long)path, (long)times,
+                            flags));
+}
+export extern int futimens(int fd, const struct timespec *times)
+{
+    return (int)sysret(sys4(SYS_UTIMENSAT, fd, 0, (long)times, 0));
+}
+
+/* A pipe with a name: what one process writes there, another one reads. */
+export extern int mkfifo(const char *path, unsigned mode)
+{
+    return (int)sysret(sys3(SYS_MKNOD, (long)path, mode | S_IFIFO, 0));
+}
+
+export extern int truncate(const char *path, long size)
+{
+    return (int)sysret(sys2(SYS_TRUNCATE, (long)path, size));
+}
+
+export extern int unlink(const char *path)
+{
+    return (int)sysret(sys1(SYS_UNLINK, (long)path));
+}
+/* The same for a path that begins in the directory `dir`, or in the current
+ * one with AT_FDCWD.  With AT_REMOVEDIR this is rmdir. */
+export extern int unlinkat(int dir, const char *path, int flags)
+{
+    return (int)sysret(sys3(SYS_UNLINKAT, dir, (long)path, flags));
+}
+export extern int link(const char *from, const char *to)
+{
+    return (int)sysret(sys2(SYS_LINK, (long)from, (long)to));
+}
+export extern int symlink(const char *text, const char *path)
+{
+    return (int)sysret(sys2(SYS_SYMLINK, (long)text, (long)path));
+}
+
+/* Returns the length; there is no 0 at the end. */
+export extern ptrdiff_t readlink(const char *path, char *to, size_t n)
+{
+    return sysret(sys3(SYS_READLINK, (long)path, (long)to, (long)n));
+}
+
+/* The path without links, . and .. in it, in `to`, which has room for 4096
+ * bytes, or else on the heap. */
+export extern char *realpath(const char *path, char *to)
+{
+    char name[40], found[4096];
+    int fd;
+    ptrdiff_t n;
+
+    /* O_PATH: only the place matters */
+    fd = open(path, 0o10000000 | O_CLOEXEC);
+    if (fd < 0)
+        return NULL;
+    sprintf(name, "/proc/self/fd/%d", fd);
+    n = readlink(name, found, sizeof found - 1);
+    close(fd);
+    if (n < 0)
+        return NULL;
+    found[n] = 0;
+    return to ? strcpy(to, found) : strdup(found);
+}

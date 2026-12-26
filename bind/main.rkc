@@ -1,0 +1,399 @@
+/* rinkabind - turns C headers into a RinkaC module, so that a program can use
+ * the library they belong to. */
+import std;
+import text;
+import tokens::Source;
+import tokens::Macro;
+import tokens::Token;
+import tokens::Choice;
+import tokens::read_source;
+import parse;
+import values::Value;
+
+module text "text.rkc";
+module tokens "tokens.rkc";
+module types "types.rkc";
+module parse "parse.rkc";
+module values "values.rkc";
+module names "names.rkc";
+module write "write.rkc";
+
+typedef struct
+{
+    const char **all;
+    int count;
+} Arguments;
+
+Choice choice;
+Arguments options;                    /* for the preprocessor */
+
+void usage(FILE *f)
+{
+    fprintf(f, "%s",
+            "usage: rinkabind [options] HEADER...\n"
+            "\n"
+            "Turns C headers into a RinkaC module.  A HEADER is a path, or a\n"
+            "name as in C's #include <...>.\n"
+            "\n"
+            "  -o FILE      write the module to FILE\n"
+            "  --with NAME  also declare what the header NAME has, which the\n"
+            "               others include\n"
+            "  -I DIR       search DIR for headers\n"
+            "  -D NAME[=X]  define a macro\n"
+            "  -h, --help   print this\n"
+            "\n"
+            "It needs a C compiler for its preprocessor: cc, or what the\n"
+            "variable CC names.\n");
+}
+
+void append(Arguments *a, const char *s)
+{
+    a->all = grow(a->all, a->count, sizeof *a->all);
+    a->all[a->count++] = s;
+}
+
+noreturn void stop(const char *what, const char *why)
+{
+    fprintf(stderr, "rinkabind: %s: %s\n", what, why);
+    exit(2);
+}
+
+/* What the C preprocessor makes of the headers and then `input`. */
+char *preprocess(bool with_macros, const char *input)
+{
+    const char *cc = getenv("CC");
+    Arguments a = { NULL };
+    int ends[2], child, status;
+    FILE *in = tmpfile(), *out;
+    Text text = { NULL };
+
+    append(&a, cc && *cc ? cc : "cc");
+    append(&a, "-E");
+    if (with_macros)
+        append(&a, "-dD");
+    for (int i = 0; i < options.count; i++)
+        append(&a, options.all[i]);
+    for (int i = 0; i < choice.header_count; i++)
+    {
+        append(&a, "-include");
+        append(&a, choice.headers[i]);
+    }
+    append(&a, "-xc");
+    append(&a, "-");
+    append(&a, NULL);
+    if (!in || fputs(input, in) < 0 || fflush(in) || pipe(ends) != 0)
+        stop("preprocessor", strerror(errno));
+    rewind(in);
+    child = fork();
+    if (child < 0)
+        stop("preprocessor", strerror(errno));
+    if (child == 0)
+    {
+        dup2(fileno(in), 0);
+        dup2(ends[1], 1);
+        close(ends[0]);
+        close(ends[1]);
+        execvp(a.all[0], (char *const *)a.all);
+        fprintf(stderr, "rinkabind: %s: %s\n", a.all[0], strerror(errno));
+        _exit(127);
+    }
+    close(ends[1]);
+    out = fdopen(ends[0], "r");
+    if (!out || !read_all(out, &text))
+        stop("preprocessor", strerror(errno));
+    fclose(out);
+    waitpid(child, &status, 0);
+    fclose(in);
+    if (status != 0)
+        exit(2);
+    text_puts(&text, "");             /* a string, if there was nothing */
+    return text.bytes;
+}
+
+/* ---- macros ---- */
+
+Text with_parameters, other_macros, inline_functions, problems;
+
+void list(Text *t, const char *name)
+{
+    text_printf(t, "%s%s", t->size ? ", " : "", name);
+}
+
+bool is_constant_macro(const Macro *m)
+{
+    return !m->is_gone && !m->is_empty && m->file && m->file->is_wanted
+        && !(m->name[0] == '_' && (m->name[1] == '_' || isupper(m->name[1])));
+}
+
+/* The preprocessor expands the macros: `@ 12 NAME @`, for each its number. */
+void write_macros(const Source *s)
+{
+    Text input = { NULL };
+    Source *values;
+
+    for (int i = 0; i < s->macro_count; i++)
+    {
+        const Macro *m = s->macros[i];
+
+        if (!is_constant_macro(m))
+            continue;
+        if (m->has_parameters)
+            list(&with_parameters, m->name);
+        else
+            text_printf(&input, "@ %v %s\n", i, m->name);
+    }
+    if (!input.size)
+        return;
+    text_printf(&input, "@\n");
+    values = read_source(preprocess(false, input.bytes), &choice);
+    text_printf(&write::out, "\n");
+    for (int i = 0; i + 2 < values->count; i++)
+        if (values->tokens[i].text[0] == '@'
+            && values->tokens[i + 1].kind == tokens::NUMBER)
+            macro(s, values, i + 1);
+}
+
+void macro(const Source *s, const Source *values, int at)
+{
+    const char *name = s->macros[atoi(values->tokens[at].text)]->name;
+    const Token *first = &values->tokens[at + 1];
+    const parse::Item *i;
+    Value v;
+
+    if (find_item(name) || first->text[0] == '@')
+        return;
+    if (read_value(values, at + 1, "@", &v) && !is_taken(name)
+        && !names::is_type(name))
+    {
+        if (v.type)
+            names::need(v.type);
+        if (write::write_constant(name, &v))
+            return;
+    }
+    i = find_item(first->text);
+    /* a word for declarations, like `extern`, or a type */
+    if (first->kind == tokens::NAME
+        && (is_keyword(first->text) || strncmp(first->text, "__", 2) == 0
+            || (i && i->what == parse::ALIAS && first[1].text[0] == '@')))
+        return;
+    list(&other_macros, name);
+}
+
+/* ---- what is left out ---- */
+
+void write_list(Text *to, const char *title, const Text *names)
+{
+    int column = 3 + (int)strlen(title);
+    const char *s = names->bytes;
+
+    if (!names->size)
+        return;
+    text_printf(to, " *\n * %s", title);
+    while (*s)
+    {
+        size_t n = strcspn(s, " ");
+
+        if (column + 1 + (int)n > write::WIDTH)
+        {
+            text_printf(to, "\n *    ");
+            column = 5;
+        }
+        text_printf(to, " ");
+        text_write(to, s[0..n]);
+        column += 1 + (int)n;
+        s += n + (s[n] == ' ');
+    }
+    text_printf(to, "\n");
+}
+
+/* The constants of an enumeration that are left out for their names.  Not
+ * `false` and `true` as RinkaC has them, which headers from before C99 make
+ * for themselves. */
+void taken_constants(const parse::Item *i)
+{
+    for (int k = 0; k < i->enumeration->count; k++)
+    {
+        const char *name = i->enumeration->constants[k].name;
+        long value = i->enumeration->constants[k].value;
+
+        if (is_taken(name) && !(strcmp(name, "false") == 0 && value == 0)
+            && !(strcmp(name, "true") == 0 && value == 1))
+            text_printf(&problems, " *     %s: %s\n", name,
+                "the name means something else in RinkaC");
+    }
+}
+
+void write_omissions(void)
+{
+    Text s = { NULL };
+
+    for (int k = 0; k < items.count; k++)
+    {
+        const parse::Item *i = items.all[k];
+        const char *why;
+
+        if (i->record && i->record->is_needed && !i->record->is_from_std
+            && write::plan(i->record).is_hidden && i->record->name)
+            text_printf(&problems, " *     the members of %s, only its size\n",
+                i->record->name);
+        if (i->what == parse::ENUM_ITEM && i->enumeration->is_needed)
+            taken_constants(i);
+        if (!names::is_wanted(i) || !i->type || find_item(i->name) != i)
+            continue;
+        if (i->what == parse::INLINE)
+            list(&inline_functions, i->name);
+        else if (i->what != parse::ALIAS && (why = write::obstacle(i)) != NULL)
+            text_printf(&problems, " *     %s: %s\n", i->name, why);
+    }
+    for (int k = 0; k < failures.count; k++)
+    {
+        const parse::Failure *f = &failures.all[k];
+
+        if (!f->at->file || !f->at->file->is_wanted)
+            continue;
+        text_printf(&problems, " *     line %v of %s: %s\n", f->at->line,
+            f->at->file->path, f->message);
+    }
+    write_list(&s, "Macros with parameters:", &with_parameters);
+    write_list(&s, "Macros that are not constants:", &other_macros);
+    write_list(&s, "Functions and objects that only the header defines:",
+               &inline_functions);
+    if (problems.size)
+        text_printf(&s, " *\n * Not possible:\n%s", problems.bytes);
+    if (s.size)
+        text_printf(&write::out, "\n/* Not in this module:\n%s */\n", s.bytes);
+}
+
+const char *module_name(const char *path)
+{
+    const char *slash = strrchr(path, '/');
+    Text t = { NULL };
+
+    for (path = slash ? slash + 1 : path; *path && *path != '.'; path++)
+        text_printf(&t, "%c", isalnum(*path) ? *path : '_');
+    return t.size ? t.bytes : "library";
+}
+
+void write_result(const char *path)
+{
+    FILE *f = path ? fopen(path, "w") : stdout;
+
+    if (!f)
+        stop(path, strerror(errno));
+    /* no more than one empty line in a row */
+    size_t size = 0;
+    for (size_t i = 0; i < write::out.size; i++)
+        if (write::out.bytes[i] != '\n' || size < 2
+            || write::out.bytes[size - 1] != '\n'
+            || write::out.bytes[size - 2] != '\n')
+            write::out.bytes[size++] = write::out.bytes[i];
+    write::out.size = size;
+    fwrite(write::out.bytes, 1, write::out.size, f);
+    if (fflush(f) != 0 || ferror(f) || (path && fclose(f) != 0))
+        stop(path ? path : "standard output", strerror(errno));
+}
+
+/* The headers declare nothing themselves: name those that they include. */
+void report_empty(void)
+{
+    const char *last = "";
+
+    fprintf(stderr, "rinkabind: nothing is declared by %s itself, but it "
+            "includes\n", choice.headers[0]);
+    for (int k = 0; k < items.count; k++)
+    {
+        const char *path = items.all[k]->file ? items.all[k]->file->path : last;
+
+        if (strcmp(path, last) != 0 && !strstr(path, "/bits/"))
+            fprintf(stderr, "    %s\n", path);
+        last = path;
+    }
+    fprintf(stderr, "Name those to declare with '--with'.\n");
+}
+
+void no_memory(void)
+{
+    fprintf(stderr, "rinkabind: out of memory\n");
+    exit(2);
+}
+
+int main(int argc, char **argv)
+{
+    const char *path = NULL;
+    Arguments headers = { NULL }, with = { NULL };
+    Source *source;
+
+    at_no_memory(no_memory);
+
+    for (int i = 1; i < argc; i++)
+    {
+        const char *s = argv[i];
+
+        if (strcmp(s, "-h") == 0 || strcmp(s, "--help") == 0)
+        {
+            usage(stdout);
+            return 0;
+        }
+        if (s[0] != '-')
+        {
+            append(&headers, s);
+        }
+        else if (strncmp(s, "-I", 2) == 0 || strncmp(s, "-D", 2) == 0)
+        {
+            append(&options, s);
+            if (!s[2] && i + 1 < argc)
+                append(&options, argv[++i]);
+        }
+        else if ((strcmp(s, "-o") == 0 || strcmp(s, "--with") == 0)
+                 && i + 1 < argc)
+        {
+            if (s[1] == 'o')
+                path = argv[++i];
+            else
+                append(&with, argv[++i]);
+        }
+        else
+        {
+            fprintf(stderr, "rinkabind: unknown or incomplete option '%s'\n",
+                    s);
+            return 2;
+        }
+    }
+    if (headers.count == 0)
+    {
+        usage(stderr);
+        return 2;
+    }
+    /* `-o zlib.h zlib.h`: the header would be gone */
+    if (path && strlen(path) > 2 && strcmp(path + strlen(path) - 2, ".h") == 0)
+    {
+        fprintf(stderr, "rinkabind: '-o %s' would write over a C header: "
+                "'-o' names the module that is made\n", path);
+        return 2;
+    }
+    choice = (Choice){ with.all, with.count, headers.all, headers.count };
+    source = read_source(preprocess(true, ""), &choice);
+    read_declarations(source);
+    names::choose_names();
+    write::need_all();
+    text_printf(&write::out, "/* The C library of");
+    for (int i = 0; i < headers.count; i++)
+        text_printf(&write::out, "%s <%s>", i ? "," : "", headers.all[i]);
+    text_printf(&write::out, ", as rinkabind translated it.  To use it:\n"
+        " *     module %s \"%s\"; */\nimport std;\n",
+        module_name(headers.all[0]), path ? path : "FILE.rkc");
+    Text start = write::out;
+    write::out = (Text){ NULL };
+    write_macros(source);
+    Text constants = write::out;
+    write::out = start;
+    write::write_types();
+    if (constants.size)
+        text_write(&write::out, text_slice(&constants));
+    write::write_functions();
+    if (write::out.size == start.size)
+        report_empty();
+    write_omissions();
+    write_result(path);
+    return 0;
+}

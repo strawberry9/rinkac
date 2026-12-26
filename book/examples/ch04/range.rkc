@@ -1,0 +1,12 @@
+import std;
+
+int main(void)
+{
+    int x = 7;
+
+    if (0 < x < 5)
+        printf("a small number\n");
+    if (x == 1 || 2)
+        printf("one or two\n");
+    return 0;
+}

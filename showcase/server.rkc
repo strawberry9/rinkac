@@ -1,0 +1,153 @@
+/* Threads and connections: four workers answer the requests of many clients.
+ *
+ * main listens on a port of this computer that the system chooses, and starts
+ * the clients, each a thread, that ask for the sum of some numbers.  A queue
+ * hands their connections to the workers. */
+import std;
+
+/* Each line names the function that wrote it. */
+void note(const Location *at = here(), Format format, ...)
+{
+    va_list ap;
+
+    printf("%s: ", at->function);
+    va_start(ap, format);
+    vprintf(format, ap);
+    va_end(ap);
+    printf("\n");
+}
+
+/* Connections that wait for a worker, the first in line first. */
+int waiting[8];
+unsigned added, taken;                 /* so many ever were */
+pthread_mutex_t lock;             /* for all of these */
+pthread_cond_t changed;
+
+void put(int connection)
+{
+    pthread_mutex_lock(&lock);
+    defer pthread_mutex_unlock(&lock);
+    while (added - taken == len(waiting))
+        pthread_cond_wait(&changed, &lock);
+    waiting[added++ % len(waiting)] = connection;
+    pthread_cond_broadcast(&changed);
+}
+
+int take(void)
+{
+    pthread_mutex_lock(&lock);
+    defer pthread_mutex_unlock(&lock);
+    while (added == taken)
+        pthread_cond_wait(&changed, &lock);
+    pthread_cond_broadcast(&changed);
+    return waiting[taken++ % len(waiting)];
+}
+
+const int WORKERS = 4, CLIENTS = 20;
+const int NO_MORE = -1;               /* in the queue: the worker can go */
+
+typedef struct
+{
+    pthread_t thread;
+    int number;
+    long sum;                          /* what the server says */
+} Client;
+
+struct sockaddr_in address;                  /* of the server */
+int answered;                         /* by all workers */
+thread_local int answered_here;       /* by this one */
+
+/* The result of a call that must not fail. */
+int check(int result, const Location *at = here())
+{
+    if (result < 0)
+    {
+        fprintf(stderr, "%s:%v: %s\n", at->file, at->line, strerror(errno));
+        exit(EXIT_FAILURE);
+    }
+    return result;
+}
+
+/* A request is a line of numbers, and the answer one with their sum. */
+void answer(int connection)
+{
+    char line[200];
+    const char[] rest, word;
+    long sum = 0, n;
+    ptrdiff_t size = read(connection, line, sizeof line);
+
+    defer close(connection);
+    if (size <= 0)
+        return;
+    rest = line[..size];
+    while (next_word(&rest, &word))
+        if (parse_long(word, &n))
+            sum += n;
+    size = snprintf(line, sizeof line, "%v\n", sum);
+    if (write(connection, line, (size_t)size) == size)
+        answered_here++;
+}
+
+void *work(void *unused)
+{
+    int connection;
+
+    while ((connection = take()) != NO_MORE)
+        answer(connection);
+    atomic_fetch_add(&answered, answered_here);
+    return NULL;
+}
+
+/* Ask for the sum of the numbers up to the client's own. */
+void *ask(void *data)
+{
+    Client *client = data;
+    int connection = check(socket(AF_INET, SOCK_STREAM, 0));
+    char text[200] = "";
+
+    defer close(connection);
+    for (int i = 1, size = 0; i <= client->number; i++)
+        size += snprintf(text + size, sizeof text - (size_t)size, "%v ", i);
+    check(connect(connection, (const struct sockaddr *)&address, sizeof address));
+    check((int)write(connection, text, strlen(text)));
+    check((int)read(connection, text, sizeof text - 1));
+    client->sum = atol(text);
+    return NULL;
+}
+
+void main(void)
+{
+    pthread_t workers[WORKERS];
+    Client clients[CLIENTS];
+    int listener = check(socket(AF_INET, SOCK_STREAM, 0));
+    unsigned size = sizeof address;
+
+    defer close(listener);
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    check(bind(listener, (const struct sockaddr *)&address, size));
+    check(listen(listener, CLIENTS));
+    check(getsockname(listener, (struct sockaddr *)&address, &size));
+
+    for (int i = 0; i < WORKERS; i++)
+        pthread_create(&workers[i], NULL, work, NULL);
+    for (int i = 0; i < CLIENTS; i++)
+    {
+        clients[i].number = i + 1;
+        pthread_create(&clients[i].thread, NULL, ask, &clients[i]);
+    }
+    note("%v clients, %v workers", CLIENTS, WORKERS);
+    for (int i = 0; i < CLIENTS; i++)
+        put(check(accept(listener, NULL, NULL)));
+    for (int i = 0; i < WORKERS; i++)
+        put(NO_MORE);
+
+    for (int i = 0; i < CLIENTS; i++)
+    {
+        pthread_join(clients[i].thread, NULL);
+        printf("%4v%s", clients[i].sum, i % 10 == 9 ? "\n" : "");
+    }
+    for (int i = 0; i < WORKERS; i++)
+        pthread_join(workers[i], NULL);
+    note("%v requests answered", answered);
+}

@@ -1,0 +1,31 @@
+/* std - the standard library.
+ *
+ * It is an ordinary tree of modules, divided first by where a thing comes
+ * from and then by subject:
+ *
+ *     std::stdc     the C standard library, up to C11
+ *     std::posix    the interface of the operating system
+ *     std::rinka    what is RinkaC's own
+ *
+ * The root re-exports all of them, so that `import std;` brings in the whole
+ * library and std::printf is std::stdc::io::printf.
+ *
+ * Functions and objects are `extern`, so that they have the names C knows
+ * them by and C code can be linked with a RinkaC program; what the modules
+ * only share among themselves has no `extern`.  The compiler reads these
+ * files for their declarations and links the bodies from libstd.a, which the
+ * makefile builds from the same files. */
+export module stdc "stdc.rkc";
+export module posix "posix.rkc";
+export module rinka "rinka.rkc";
+
+export import std::stdc;
+export import std::posix;
+export import std::rinka;
+
+/* For std and the compiler only. */
+module runtime "runtime.rkc";
+
+/* The x87's 80-bit format, for std only: some functions and conversions
+ * compute in it. */
+typedef __builtin_f80 f80;

@@ -1,0 +1,20 @@
+// Taking a line apart without copying or changing it.
+import std;
+
+int main(void)
+{
+    const char[] line = "  speed = 88 ;  colour = deep blue ;  name =  ", part, key;
+
+    while (next_part(&line, ";", &part))
+    {
+        if (!next_part(&part, "=", &key) || part.ptr == NULL)
+            continue;                 // no '=' in this part
+        key = slice_trim(key);
+        part = slice_trim(part);
+        if (len(part) == 0)
+            printf("%v has no value\n", key);
+        else
+            printf("%v is '%v', which has %v characters\n", key, part, len(part));
+    }
+    return 0;
+}

@@ -1,0 +1,3 @@
+novalue.rkc:7:20: error: 'total' may not have a value yet: give it one before, or where it is declared
+    printf("%d\n", total);
+                   ^

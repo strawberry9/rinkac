@@ -1,0 +1,39 @@
+/* std::posix - the interface of the operating system, as POSIX has it
+ *
+ * What C has too is in std::stdc.  A few items are not of POSIX but of the C
+ * libraries of Unix systems. */
+export module types "posix/types.rkc";
+export module errors "posix/errors.rkc";
+export module memory "posix/memory.rkc";
+export module text "posix/text.rkc";
+export module io "posix/io.rkc";
+export module files "posix/files.rkc";
+export module fs "posix/fs.rkc";
+export module math "posix/math.rkc";
+export module clocks "posix/clocks.rkc";
+export module date "posix/date.rkc";
+export module env "posix/env.rkc";
+export module process "posix/process.rkc";
+export module signals "posix/signals.rkc";
+export module terminal "posix/terminal.rkc";
+export module threads "posix/threads.rkc";
+export module sockets "posix/sockets.rkc";
+export module calls "posix/calls.rkc";
+
+export import std::posix::types;
+export import std::posix::errors;
+export import std::posix::memory;
+export import std::posix::text;
+export import std::posix::io;
+export import std::posix::files;
+export import std::posix::fs;
+export import std::posix::math;
+export import std::posix::clocks;
+export import std::posix::date;
+export import std::posix::env;
+export import std::posix::process;
+export import std::posix::signals;
+export import std::posix::terminal;
+export import std::posix::threads;
+export import std::posix::sockets;
+export import std::posix::calls;

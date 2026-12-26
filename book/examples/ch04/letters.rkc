@@ -1,0 +1,31 @@
+// Counts the kinds of characters in its input.
+import std;
+
+int main(void)
+{
+    int vowels = 0, digits = 0, spaces = 0, others = 0;
+    int c;
+
+    while ((c = getchar()) != EOF)
+    {
+        switch (c)
+        {
+        case 'a': case 'e': case 'i': case 'o': case 'u':
+        case 'A': case 'E': case 'I': case 'O': case 'U':
+            vowels++;
+            break;
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+            digits++;
+            break;
+        case ' ':
+        case '\n':
+            spaces++;
+            break;
+        default:
+            others++;
+        }
+    }
+    printf("%v vowels, %v digits, %v spaces and line ends, %v others\n", vowels, digits, spaces, others);
+    return 0;
+}

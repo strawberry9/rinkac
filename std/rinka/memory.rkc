@@ -1,0 +1,7 @@
+/* std::rinka::memory - memory that a program cannot go on without, and memory
+ * that is given back all at once */
+export module lists "memory/lists.rkc";
+export module arenas "memory/arenas.rkc";
+
+export import std::rinka::memory::lists;
+export import std::rinka::memory::arenas;

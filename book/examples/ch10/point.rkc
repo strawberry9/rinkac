@@ -1,0 +1,38 @@
+// A type for points, and functions that work on it.
+import std;
+
+typedef struct
+{
+    double x, y;
+} Point;
+
+double distance(Point a, Point b)
+{
+    return sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
+}
+
+// Moves the caller's point.
+void move(Point *p, double dx, double dy)
+{
+    p->x += dx;
+    p->y += dy;
+}
+
+Point middle(Point a, Point b)
+{
+    return (Point){ (a.x + b.x) / 2, (a.y + b.y) / 2 };
+}
+
+int main(void)
+{
+    Point home = { 1.0, 2.0 };
+    Point work = { .y = 6.0, .x = 4.0 };
+    Point copy = home;
+
+    printf("from home to work: %v\n", distance(home, work));
+    move(&copy, 10, 10);
+    printf("home is at (%v, %v), the copy at (%v, %v)\n", home.x, home.y, copy.x, copy.y);
+    copy = middle(home, work);
+    printf("halfway: (%v, %v)\n", copy.x, copy.y);
+    return 0;
+}

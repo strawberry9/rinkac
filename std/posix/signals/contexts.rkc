@@ -1,0 +1,52 @@
+/* std::posix::signals::contexts - a stack for handlers, and what the processor
+ * was doing when a signal came
+ *
+ * A handler with SA_ONSTACK runs on the stack that sigaltstack names, so that
+ * it can run when the thread's own is full.  The third argument of a handler
+ * with SA_SIGINFO is a ucontext_t. */
+import std;
+import std::runtime::sys;
+
+export typedef struct
+{
+    void *ss_sp;                 /* the lowest address */
+    int ss_flags;
+    size_t ss_size;
+} stack_t;
+
+/* The thread is on it, and it has none.  Then how much is enough for most
+ * handlers, and the least that the system takes. */
+export const int SS_ONSTACK = 1, SS_DISABLE = 2;
+export const int SIGSTKSZ = 8192, MINSIGSTKSZ = 2048;
+
+/* The stack for signals of this thread; *old becomes what it was.  Either may
+ * be NULL.  std gives each thread a small one, which it needs to say that the
+ * thread's own is full. */
+export extern int sigaltstack(const stack_t *new, stack_t *old)
+{
+    return (int)sysret(sys2(SYS_SIGALTSTACK, (long)new, (long)old));
+}
+
+/* The registers: gregs[REG_RIP] is where the program was. */
+export const int REG_R8 = 0, REG_R9 = 1, REG_R10 = 2, REG_R11 = 3,
+    REG_R12 = 4, REG_R13 = 5, REG_R14 = 6, REG_R15 = 7, REG_RDI = 8,
+    REG_RSI = 9, REG_RBP = 10, REG_RBX = 11, REG_RDX = 12, REG_RAX = 13,
+    REG_RCX = 14, REG_RSP = 15, REG_RIP = 16, REG_EFL = 17, REG_CSGSFS = 18,
+    REG_ERR = 19, REG_TRAPNO = 20, REG_OLDMASK = 21, REG_CR2 = 22;
+
+export typedef struct
+{
+    long gregs[23];
+    void *fpregs;
+    unsigned long unused[8];
+} mcontext_t;
+
+export typedef struct ucontext_t ucontext_t;
+export struct ucontext_t
+{
+    unsigned long uc_flags;
+    ucontext_t *uc_link;
+    stack_t uc_stack;            /* the one of sigaltstack */
+    mcontext_t uc_mcontext;
+    sigset_t uc_sigmask;         /* only its first 64 are there */
+};

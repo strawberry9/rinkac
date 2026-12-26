@@ -1,0 +1,5 @@
+n += 5 gives 15
+n *= 2 gives 30
+n %= 7 gives 2
+++n is 3, and n is 3
+n++ is 3, and n is 4

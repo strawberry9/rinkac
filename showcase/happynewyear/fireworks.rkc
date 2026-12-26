@@ -1,0 +1,2870 @@
+/* fireworks.rkc -- New Year's Eve over a harbour, full screen.  Shells
+ * climb from five barges and break over the water in front of a lit
+ * town, whose clock tower shows the minutes left.  In the last ten
+ * seconds the numbers themselves are fired into the sky; at midnight
+ * everything goes up at once, the new year is written in stars, and a
+ * show of some eighty seconds follows, act by act, to a finale.  Then
+ * night falls again and another show, not the same, begins.
+ *
+ * It can also keep the real time: `./fireworks midnight` fires a shell
+ * now and then until the clock of this computer reaches the new year,
+ * and counts down to that.
+ *
+ * The graphics card does the work, through OpenGL shaders.  No star is
+ * stored or moved anywhere: a shell is some twenty numbers, and from
+ * those, its age and a star's own number the card works out where that
+ * star is and where it was, for its trail.  The smoke, which drifts and
+ * is lit by whatever burns, the town, the water with all of it given
+ * back in ripples, and the glow are worked out on the card a pixel at a
+ * time.  The processor, in RinkaC, writes the programme of the show and
+ * hands over the shells that are in the air.
+ *
+ * If the card cannot keep up, the program notices and makes a smaller
+ * picture with fewer stars.
+ *
+ * Shows: a program that uses C libraries, here SDL2 and OpenGL, which need
+ * glibc; lists that `grow`, slices of them, text in pieces that the
+ * compiler joins, `defer`, and `unittest` blocks.
+ *
+ *     rinkac -glibc -l:libSDL2-2.0.so.0 -l:libGL.so.1 -o fireworks fireworks.rkc
+ *                                 (needs SDL2's and OpenGL's libraries,
+ *                                  and a card with OpenGL 3.3)
+ *     ./fireworks                 full screen; midnight comes after 75 seconds
+ *     ./fireworks midnight        full screen, counting to the real new year
+ *     ./fireworks window          in a window of 1280 by 720
+ *     ./fireworks shot 77 a.ppm   the picture 77 seconds in, 1920 by
+ *                                 1080, saved with no window shown
+ *     ./fireworks film 60         a minute of it, as pictures for film.sh
+ *     ./fireworks check           the card's work checked and timed
+ *
+ *     click        a shell that breaks where you point
+ *     space        five shells at once
+ *     n            straight to the last ten seconds
+ *     f            full screen or window
+ *     p            pause
+ *     esc, q       leave
+ */
+import std;
+
+/* SDL2 and OpenGL, as far as they are used here.  The names after -l: in
+ * the command above are those that Debian and Ubuntu give the libraries.
+ * libGL is the dispatcher (libglvnd) that passes each call to the driver
+ * of whichever card is in use. */
+struct SDL_Window;
+typedef struct SDL_Window SDL_Window;
+
+extern int SDL_Init(unsigned flags);
+extern void SDL_Quit(void);
+extern const char *SDL_GetError(void);
+extern SDL_Window *SDL_CreateWindow(const char *title, int x, int y, int w, int h,
+                                    unsigned flags);
+extern void SDL_DestroyWindow(SDL_Window *window);
+extern int SDL_SetWindowFullscreen(SDL_Window *window, unsigned flags);
+extern int SDL_ShowCursor(int shown);
+extern int SDL_PollEvent(void *event);
+extern int SDL_GL_SetAttribute(int which, int value);
+extern void *SDL_GL_CreateContext(SDL_Window *window);
+extern void SDL_GL_DeleteContext(void *context);
+extern int SDL_GL_SetSwapInterval(int interval);
+extern void SDL_GL_SwapWindow(SDL_Window *window);
+extern void SDL_GetWindowSize(SDL_Window *window, int *w, int *h);
+extern void SDL_GL_GetDrawableSize(SDL_Window *window, int *w, int *h);
+
+/* OpenGL.  Names of things on the card (shaders, textures) are small
+ * numbers the card gives out. */
+extern unsigned glGetError(void);
+extern const char *glGetString(unsigned which);
+extern unsigned glCreateShader(unsigned kind);
+extern void glShaderSource(unsigned shader, int count, const char *const *texts,
+                           const int *lengths);
+extern void glCompileShader(unsigned shader);
+extern void glGetShaderiv(unsigned shader, unsigned which, int *out);
+extern void glGetShaderInfoLog(unsigned shader, int room, int *length, char *out);
+extern unsigned glCreateProgram(void);
+extern void glAttachShader(unsigned program, unsigned shader);
+extern void glLinkProgram(unsigned program);
+extern void glGetProgramiv(unsigned program, unsigned which, int *out);
+extern void glGetProgramInfoLog(unsigned program, int room, int *length, char *out);
+extern void glUseProgram(unsigned program);
+extern int glGetUniformLocation(unsigned program, const char *name);
+extern void glUniform1i(int at, int x);
+extern void glUniform4fv(int at, int count, const float *numbers);
+extern void glUniform4f(int at, float x, float y, float z, float w);
+extern void glGenVertexArrays(int n, unsigned *out);
+extern void glBindVertexArray(unsigned list);
+extern void glDrawArrays(unsigned mode, int first, int count);
+extern void glEnable(unsigned what);
+extern void glDisable(unsigned what);
+extern void glBlendFunc(unsigned source, unsigned target);
+extern void glGenTextures(int n, unsigned *out);
+extern void glDeleteTextures(int n, const unsigned *names);
+extern void glBindTexture(unsigned target, unsigned texture);
+extern void glActiveTexture(unsigned unit);
+extern void glTexImage2D(unsigned target, int level, int inner, int w, int h,
+                         int border, unsigned format, unsigned kind, const void *data);
+extern void glTexParameteri(unsigned target, unsigned which, int value);
+extern void glGenFramebuffers(int n, unsigned *out);
+extern void glDeleteFramebuffers(int n, const unsigned *names);
+extern void glBindFramebuffer(unsigned target, unsigned framebuffer);
+extern void glFramebufferTexture2D(unsigned target, unsigned attachment, unsigned kind,
+                                   unsigned texture, int level);
+extern unsigned glCheckFramebufferStatus(unsigned target);
+extern void glViewport(int x, int y, int w, int h);
+extern void glReadPixels(int x, int y, int w, int h, unsigned format, unsigned kind,
+                         void *out);
+extern void *glFenceSync(unsigned condition, unsigned flags);
+extern unsigned glClientWaitSync(void *fence, unsigned flags, unsigned long nanoseconds);
+extern void glDeleteSync(void *fence);
+
+const unsigned SDL_INIT_VIDEO = 0x20;
+const int SDL_WINDOWPOS_CENTERED = 0x2FFF0000;
+const unsigned SDL_WINDOW_OPENGL = 2;
+const unsigned SDL_WINDOW_HIDDEN = 8;
+const unsigned SDL_WINDOW_FULLSCREEN_DESKTOP = 0x1001;
+const int SDL_GL_DOUBLEBUFFER = 5;
+const int SDL_GL_CONTEXT_MAJOR_VERSION = 17;
+const int SDL_GL_CONTEXT_MINOR_VERSION = 18;
+const int SDL_GL_CONTEXT_PROFILE_MASK = 21;
+const int SDL_GL_CONTEXT_PROFILE_CORE = 1;
+const unsigned SDL_QUIT = 0x100;
+const unsigned SDL_KEYDOWN = 0x300;
+const unsigned SDL_MOUSEMOTION = 0x400;
+const unsigned SDL_MOUSEBUTTONDOWN = 0x401;
+const size_t EVENT_BYTES = 64;     /* SDL_Event is 56 */
+
+const int KEY_ESC = 27;
+const int KEY_SPACE = 32;
+const int KEY_F = 102;
+const int KEY_N = 110;
+const int KEY_P = 112;
+const int KEY_Q = 113;
+
+const unsigned GL_POINTS = 0;
+const unsigned GL_LINES = 1;
+const unsigned GL_TRIANGLES = 4;
+const unsigned GL_ONE = 1;
+const unsigned GL_SRC_ALPHA = 0x0302;
+const unsigned GL_LINE_SMOOTH = 0x0B20;
+const unsigned GL_BLEND = 0x0BE2;
+const unsigned GL_TEXTURE_2D = 0x0DE1;
+const unsigned GL_UNSIGNED_BYTE = 0x1401;
+const unsigned GL_FLOAT = 0x1406;
+const unsigned GL_RGBA = 0x1908;
+const unsigned GL_RENDERER = 0x1F01;
+const unsigned GL_VERSION = 0x1F02;
+const unsigned GL_NEAREST = 0x2600;
+const unsigned GL_LINEAR = 0x2601;
+const unsigned GL_TEXTURE_MAG_FILTER = 0x2800;
+const unsigned GL_TEXTURE_MIN_FILTER = 0x2801;
+const unsigned GL_TEXTURE_WRAP_S = 0x2802;
+const unsigned GL_TEXTURE_WRAP_T = 0x2803;
+const unsigned GL_RGBA8 = 0x8058;
+const unsigned GL_CLAMP_TO_EDGE = 0x812F;
+const unsigned GL_TEXTURE0 = 0x84C0;
+const unsigned GL_PROGRAM_POINT_SIZE = 0x8642;
+const unsigned GL_RGBA32F = 0x8814;
+const unsigned GL_RGBA16F = 0x881A;
+const unsigned GL_FRAGMENT_SHADER = 0x8B30;
+const unsigned GL_VERTEX_SHADER = 0x8B31;
+const unsigned GL_COMPILE_STATUS = 0x8B81;
+const unsigned GL_LINK_STATUS = 0x8B82;
+const unsigned GL_READ_FRAMEBUFFER = 0x8CA8;
+const unsigned GL_FRAMEBUFFER_COMPLETE = 0x8CD5;
+const unsigned GL_COLOR_ATTACHMENT0 = 0x8CE0;
+const unsigned GL_FRAMEBUFFER = 0x8D40;
+const unsigned GL_SYNC_GPU_COMMANDS_COMPLETE = 0x9117;
+const unsigned GL_TIMEOUT_EXPIRED = 0x911B;
+const unsigned GL_SYNC_FLUSH_COMMANDS_BIT = 1;
+
+const double PI = 3.141592653589793;
+/* seconds of show before midnight, and after it */
+const double BEFORE = 75.0;
+const double AFTER = 104.0;
+const double AWAY = 380.0;         /* how far off the shells break */
+const int SPOTS = 1024;            /* places in a sign */
+const int LIGHTS = 12;             /* shells that light the smoke at one time */
+const int PUFFS = 20;              /* and clouds of smoke */
+const double PUFF_LASTS = 26.0;
+
+/* Leaves with a message: there is no window, no card, or a card that
+ * cannot do this. */
+noreturn void give_up(Format format, ...)
+{
+    va_list ap;
+
+    fprintf(stderr, "fireworks: ");
+    va_start(ap, format);
+    vfprintf(stderr, format, ap);
+    va_end(ap);
+    fprintf(stderr, "\n");
+    exit(1);
+}
+
+/* --------------------------------------------------------------- the show
+ *
+ * Time is counted from midnight: seconds before it are negative. */
+
+typedef struct
+{
+    double x, y, z;
+} P3;
+
+P3 p3(double x, double y, double z)
+{
+    return (P3){ x, y, z };
+}
+
+P3 plus(P3 a, P3 b)
+{
+    return p3(a.x + b.x, a.y + b.y, a.z + b.z);
+}
+
+P3 times(P3 a, double k)
+{
+    return p3(a.x * k, a.y * k, a.z * k);
+}
+
+double dot(P3 a, P3 b)
+{
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+P3 cross(P3 a, P3 b)
+{
+    return p3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+              a.x * b.y - a.y * b.x);
+}
+
+P3 unit(P3 a)
+{
+    return times(a, 1.0 / sqrt(fmax(dot(a, a), 1.0e-18)));
+}
+
+double clamp(double x, double low, double high)
+{
+    return fmin(fmax(x, low), high);
+}
+
+/* Numbers that look random and are the same for the same start. */
+typedef struct
+{
+    unsigned long state;
+} Dice;
+
+double roll(Dice *d)
+{
+    d->state ^= d->state << 13;
+    d->state ^= d->state >> 7;
+    d->state ^= d->state << 17;
+    return (d->state >> 11) / 9007199254740992.0;
+}
+
+double between(Dice *d, double a, double b)
+{
+    return a + (b - a) * roll(d);
+}
+
+/* One of 0 to n - 1. */
+int upto(Dice *d, int n)
+{
+    int i = (int)(roll(d) * n);
+
+    return i < n ? i : n - 1;
+}
+
+/* Kinds of shell, as SPARK_VERTEX knows them. */
+typedef enum
+{
+    BALL, SATURN, PALM, CROSSETTE, CRACKLE, SIGN, RISING, MINE, STROBE, PISTIL
+} Kind;
+
+typedef struct
+{
+    double at;               /* when it bursts */
+    double rise;             /* seconds it takes to climb there (0: it does not) */
+    P3 from;                 /* the barge */
+    P3 place;                /* where it bursts */
+    Kind kind;
+    double size;             /* how far its stars fly */
+    double life;             /* seconds they burn */
+    double seed;             /* a number of its own; for a sign, which one */
+    P3 tint, turned;
+    int stars;
+    int pieces;              /* in the trail of each */
+    double step;             /* seconds to a piece */
+    double drag, fall, wind;
+    double power;            /* how brightly it lights what is about it */
+} Shell;
+
+/* Shells in a row that grows as they are added.  Who has one gives `at`
+ * to free in the end. */
+typedef struct
+{
+    Shell *at;
+    size_t count;
+} Shells;
+
+void add(Shells *v, Shell s)
+{
+    v->at = grow(v->at, v->count, sizeof v->at[0]);
+    v->at[v->count++] = s;
+}
+
+/* All of them, as a slice: an index into it is checked. */
+const Shell[] all(const Shells *v)
+{
+    return v->at[0..v->count];
+}
+
+/* When nothing of it can be seen any more. */
+double ends(const Shell *s)
+{
+    return s->at + s->life * 1.1 + s->pieces * s->step;
+}
+
+/* The colours that salts give: strontium red, sodium amber, barium
+ * green, copper blue, and what they make between them. */
+const P3 SALTS[] = {
+    { 1.0, 0.07, 0.05 }, { 1.0, 0.50, 0.08 }, { 0.10, 0.95, 0.20 },
+    { 0.12, 0.28, 1.0 }, { 0.72, 0.16, 1.0 }, { 1.0, 0.16, 0.52 },
+    { 0.08, 0.82, 0.90 }, { 0.85, 0.90, 1.0 }, { 1.0, 0.74, 0.22 },
+};
+
+P3 salt(int i)
+{
+    return SALTS[i % len(SALTS)];
+}
+
+const P3 GOLD = { 1.0, 0.56, 0.16 };
+
+/* The barge nearest to `x`. */
+double barge(double x)
+{
+    return clamp(floor(x / 100.0 + 0.5), -2.0, 2.0) * 100.0;
+}
+
+/* A shell of one of the kinds, with the ways that belong to it. */
+Shell shell(Dice *dice, Kind kind, double at, double x, double y, double size)
+{
+    int a = upto(dice, 9);
+    int b = (a + 1 + upto(dice, 8)) % 9;
+    Shell s = {
+        .at = at, .rise = 1.5 + y / 380.0, .from = p3(barge(x), 3.0, -AWAY),
+        .place = p3(x, y, -AWAY + between(dice, -25.0, 25.0)),
+        .kind = kind, .size = size, .life = between(dice, 2.4, 3.0),
+        .seed = between(dice, 0.0, 60.0), .tint = salt(a), .turned = salt(b),
+        .stars = 260, .pieces = 16, .step = 0.035, .drag = 1.7, .fall = 9.0,
+        .wind = 2.0, .power = 1.0,
+    };
+
+    switch (kind)
+    {
+    case SATURN:
+        s.stars = 210;
+        s.pieces = 8;
+        break;
+    case PALM:
+        s.stars = 169;
+        s.pieces = 26;
+        s.step = 0.045;
+        s.tint = GOLD;
+        s.turned = roll(dice) < 0.5 ? GOLD : salt(b);
+        s.drag = 1.1;
+        s.fall = 13.0;
+        s.life = 3.2;
+        break;
+    case CROSSETTE:
+        s.stars = 224;
+        s.pieces = 12;
+        s.life = 2.8;
+        break;
+    case CRACKLE:
+        s.stars = 480;
+        s.pieces = 9;
+        s.tint = GOLD;
+        s.turned = GOLD;
+        s.life = 3.0;
+        break;
+    case STROBE:
+        s.stars = 300;
+        s.pieces = 4;
+        s.turned = p3(0.9, 0.95, 1.0);
+        s.life = 4.2;
+        s.fall = 6.0;
+        break;
+    case PISTIL:
+        s.stars = 330;
+        break;
+    case BALL: case SIGN: case RISING: case MINE:
+        break;
+    }
+    return s;
+}
+
+/* Long gold trails that hang and sink: the slowest and largest. */
+Shell willow(Dice *dice, double at, double x, double y, double size)
+{
+    Shell s = shell(dice, BALL, at, x, y, size);
+
+    s.tint = GOLD;
+    s.turned = p3(1.0, 0.45, 0.10);
+    s.stars = 190;
+    s.pieces = 34;
+    s.step = 0.055;
+    s.drag = 1.0;
+    s.fall = 12.0;
+    s.life = 4.6;
+    return s;
+}
+
+/* Stars thrown up from a barge, leaning by `lean`. */
+Shell mine(Dice *dice, double at, double x, double lean, double size, P3 a, P3 b)
+{
+    Shell s = shell(dice, MINE, at, x, 3.0, size);
+
+    s.rise = 0.0;
+    s.place = s.from;
+    s.tint = a;
+    s.turned = b;
+    s.stars = 70;
+    s.pieces = 12;
+    s.life = 1.7;
+    s.drag = 1.5;
+    s.fall = 14.0;
+    s.wind = lean;
+    s.power = 0.35;
+    return s;
+}
+
+/* The signs, by their row in the table of them: the ten figures first. */
+enum { HEART = 10, GREETING, BIG_STAR, SIGNS };
+
+Shell sign(double at, int which, double x, double y, double size, double life, P3 colour,
+           int stars)
+{
+    return (Shell){
+        .at = at, .from = p3(barge(x), 3.0, -AWAY), .place = p3(x, y, -AWAY),
+        .kind = SIGN, .size = size, .life = life, .seed = which,
+        .tint = colour, .turned = colour, .stars = stars, .pieces = 3,
+        .step = 0.03, .drag = 5.0, .power = 0.5,
+    };
+}
+
+/* One of the round kinds, whichever comes. */
+Shell any(Dice *dice, double at, double x, double y, double size)
+{
+    const Kind kinds[] = {
+        BALL, BALL, PISTIL, PISTIL, SATURN, PALM, CROSSETTE, CRACKLE, STROBE,
+    };
+    Kind kind = kinds[upto(dice, len(kinds))];
+
+    return shell(dice, kind, at, x, y, size);
+}
+
+/* A shell and its mirror image. */
+void add_pair(Shells *out, Shell s)
+{
+    add(out, s);
+    s.place.x = -s.place.x;
+    s.from.x = -s.from.x;
+    add(out, s);
+}
+
+/* Between shows: a shell every few seconds. */
+void quiet(Shells *out, Dice *dice, double from, double to)
+{
+    for (double t = from + 3.0; t < to; t += between(dice, 2.5, 6.0))
+        add(out, any(dice, t, between(dice, -190.0, 190.0),
+                     between(dice, 130.0, 215.0), between(dice, 48.0, 72.0)));
+}
+
+/* The whole show, from 75 seconds before midnight, for the year `year`.
+ * The dice are thrown in the order in which this is written, so the same
+ * dice give the same show. */
+void programme(Shells *out, Dice *dice, int year)
+{
+    const double asides[] = { 55.0, 125.0, 190.0, 90.0, 160.0 };
+    const Kind paired[] = { PALM, PISTIL, BALL, SATURN };
+    double t = -71.5;
+    int n = 0, rest = year;
+
+    /* The opening: singly, then in pairs, then quicker. */
+    while (t < -13.5)
+    {
+        double hurry = (t + 71.5) / 58.0;
+        double x = between(dice, 40.0, 200.0);
+        double y = between(dice, 125.0, 215.0);
+        double size = between(dice, 46.0, 66.0) + 10.0 * hurry;
+
+        if (n % 4 == 3)
+            add_pair(out, any(dice, t, x, y, size));
+        else if (n % 9 == 5)
+            add(out, willow(dice, t, between(dice, -80.0, 80.0), 215.0, 92.0));
+        else
+            add(out, any(dice, t, n % 2 == 0 ? x : -x, y, size));
+        if (n % 5 == 4)
+        {
+            P3 a = salt(upto(dice, 9));
+
+            for (int b = 0; b < 5; b++)
+                add(out, mine(dice, t + 0.3, (b - 2.0) * 100.0, 0.0, 70.0, a, GOLD));
+        }
+        t += between(dice, 1.9, 2.6) - 1.1 * hurry;
+        n++;
+    }
+
+    /* Ten to one, a number a second. */
+    for (int k = 1; k <= 10; k++)
+    {
+        P3 colour = k > 3 ? p3(0.95, 0.88, 0.70) : p3(1.0, 0.30, 0.12);
+        double side = (k % 3) * 100.0;
+        double size = 55.0 + 5.0 * (10 - k);
+        P3 a = salt(k);
+
+        if (k == 10)
+        {
+            add(out, sign(-k, 1, -36.0, 185.0, 58.0, 1.05, colour, 260));
+            add(out, sign(-k, 0, 36.0, 185.0, 58.0, 1.05, colour, 400));
+        }
+        else
+            add(out, sign(-k, k, 0.0, 185.0, 62.0, 1.05, colour, 420));
+        add(out, mine(dice, -k, side, 0.0, size, a, a));
+        if (side > 0.0)
+            add(out, mine(dice, -k, -side, 0.0, size, a, a));
+    }
+
+    /* Midnight: everything. */
+    for (int k = 0; k < 5; k++)
+    {
+        double x = (k - 2.0) * 100.0;
+
+        add(out, mine(dice, 0.0, x, 0.0, 130.0, GOLD, salt(7)));
+        add(out, mine(dice, 0.7, x, -4.0, 105.0, salt(0), GOLD));
+        add(out, mine(dice, 1.0, x, 4.0, 105.0, salt(3), GOLD));
+    }
+    for (int k = 0; k < 24; k++)
+    {
+        double x = -230.0 + 20.0 * k + between(dice, -12.0, 12.0);
+
+        add(out, any(dice, 0.05 + 0.075 * (k * 7 % 24), x,
+                     between(dice, 105.0, 250.0), between(dice, 55.0, 88.0)));
+    }
+
+    /* The year, a figure at a time, over low mines. */
+    for (int k = 0; k < 4; k++)
+    {
+        add(out, sign(4.4 + 0.12 * (3 - k), rest % 10, 141.0 - 94.0 * k, 185.0, 57.0,
+                      6.0, p3(1.0, 0.70, 0.25), 460));
+        rest /= 10;
+    }
+    for (int k = 0; k < 9; k++)
+        add(out, mine(dice, 5.4 + 0.45 * k, (k * 2 % 5 - 2.0) * 100.0, 0.0, 60.0,
+                      salt(k), salt(7)));
+    add(out, sign(11.2, GREETING, 0.0, 200.0, 235.0, 6.0, p3(0.75, 0.88, 1.0), 1024));
+    for (int k = 0; k < 8; k++)
+    {
+        double x = k % 2 == 0 ? 60.0 : -60.0;
+
+        add(out, any(dice, 12.0 + 0.6 * k, x * (1.0 + k % 3), 92.0, 34.0));
+    }
+
+    /* First act: mirrored pairs. */
+    for (int k = 0; k < 13; k++)
+        add_pair(out, shell(dice, paired[k % 4], 18.4 + 0.95 * k, asides[k % 5],
+                            140.0 + 13.0 * (k * 5 % 8), 66.0));
+
+    /* Second: signs and crossettes. */
+    for (int k = 0; k < 6; k++)
+    {
+        double at = 31.6 + 2.0 * k;
+        double x = (k * 2 % 5 - 2.0) * 75.0;
+
+        if (k % 3 == 2)
+            add(out, sign(at, BIG_STAR, x, 190.0, 58.0, 2.9, p3(1.0, 0.78, 0.25), 260));
+        else
+            add(out, sign(at, HEART, x, 190.0, 58.0, 2.9, p3(1.0, 0.10, 0.28), 260));
+        add(out, shell(dice, CROSSETTE, at + 0.7, -x - 40.0, 160.0, 74.0));
+        add(out, shell(dice, SATURN, at + 1.3, x * 0.5 + 120.0, 205.0, 60.0));
+    }
+
+    /* Third: fans that sweep along the barges, under strobes and crackle. */
+    for (int k = 0; k < 44; k++)
+    {
+        int there = k % 8;
+        double x = (there < 4 ? there - 2 : 6 - there) * 100.0;
+
+        add(out, mine(dice, 44.4 + 0.24 * k, x, there < 4 ? 5.0 : -5.0, 95.0, salt(k / 8),
+                      GOLD));
+        if (k % 4 == 0)
+            add(out, shell(dice, there == 0 ? STROBE : CRACKLE, 45.0 + 0.24 * k,
+                           between(dice, -190.0, 190.0), between(dice, 185.0, 240.0),
+                           70.0));
+    }
+
+    /* Fourth: gold, slowly. */
+    for (int k = 0; k < 7; k++)
+        add(out, willow(dice, 57.0 + 1.35 * k, (k * 3 % 7 - 3.0) * 62.0,
+                        205.0 + 6.0 * (k % 4), 98.0));
+
+    /* The finale: quicker and quicker, and then a curtain of gold. */
+    t = 68.5;
+    n = 0;
+    while (t < 84.0)
+    {
+        double hurry = (t - 68.5) / 15.5;
+
+        add(out, any(dice, t, between(dice, -225.0, 225.0), between(dice, 105.0, 245.0),
+                     between(dice, 52.0, 74.0 + 16.0 * hurry)));
+        if (n % 3 == 0)
+        {
+            P3 a = salt(upto(dice, 9));
+
+            add(out, mine(dice, t, (n / 3 % 5) * 100.0 - 200.0, 0.0, 110.0, a, GOLD));
+        }
+        t += 0.42 - 0.27 * hurry;
+        n++;
+    }
+    for (int k = 0; k < 9; k++)
+    {
+        double x = (k - 4.0) * 52.0;
+
+        add(out, willow(dice, 85.4 + 0.05 * (k * 4 % 9), x, 225.0 - 6.0 * fabs(k - 4.0),
+                        118.0));
+        add(out, mine(dice, 85.4, x, 0.0, 120.0, GOLD, salt(7)));
+    }
+    add(out, shell(dice, CRACKLE, 87.2, 0.0, 200.0, 110.0));
+}
+
+/* What is in the air, and what is still to be fired.  Who has one gives
+ * `shells.at` to free in the end. */
+typedef struct
+{
+    Shells shells;
+    double filled;           /* the programme is written up to this time */
+    bool real;               /* midnight is the real one, and comes once */
+    int year;                /* the year that begins */
+    Dice dice;
+} Sky;
+
+Sky new_sky(unsigned long seed, int year, bool real, double from)
+{
+    return (Sky){
+        .filled = from, .real = real, .year = year,
+        .dice = { seed * 2654435761 + 88172645463325252 },
+    };
+}
+
+/* Moves on to time `t`: writes more of the programme when it is needed
+ * and forgets shells long gone.  Gives the time back, which starts again
+ * from the beginning when the show is over. */
+double advance(Sky *s, double t)
+{
+    Shells *v = &s->shells;
+    size_t i = 0;
+
+    if (!s->real && t >= AFTER)
+    {
+        t -= BEFORE + AFTER;
+        v->count = 0;
+        s->filled = -BEFORE;
+    }
+    while (s->filled < t + 5.0)
+    {
+        double from = s->filled;
+
+        if (!s->real && from >= AFTER)
+            break;
+        if (from >= -BEFORE && from < 0.0)
+        {
+            programme(v, &s->dice, s->year);
+            s->filled = AFTER;
+        }
+        else
+        {
+            s->filled = from < 0.0 ? fmin(from + 60.0, -BEFORE) : from + 60.0;
+            quiet(v, &s->dice, from, s->filled);
+        }
+    }
+    while (i < v->count)
+    {
+        if (t > fmax(ends(&v->at[i]), v->at[i].at + PUFF_LASTS))
+            v->at[i] = v->at[--v->count];
+        else
+            i++;
+    }
+    return t;
+}
+
+typedef struct
+{
+    double all;
+    double flash;            /* how much of it is the flash */
+} Light;
+
+/* How much a shell lights what is about it, `age` seconds after it
+ * burst, and how much of that is the flash. */
+Light shine(const Shell *s, double age)
+{
+    double flash, left;
+
+    if (age < 0.0 || age > s->life)
+        return (Light){ 0.0, 0.0 };
+    flash = s->kind == SIGN ? 0.0 : exp(age * -8.0);
+    left = 1.0 - age / s->life;
+    return (Light){
+        s->power * (2.2 * flash + 0.9 * left * fmin(age * 6.0, 1.0)),
+        s->power * flash,
+    };
+}
+
+/* How much smoke it leaves. */
+double smoke(const Shell *s, double age)
+{
+    double left = 1.0 - age / PUFF_LASTS;
+
+    if (age < 0.0 || age > PUFF_LASTS || s->kind == SIGN)
+        return 0.0;
+    return s->power * 0.75 * fmin(age * 0.8, 1.0) * left * left;
+}
+
+/* -------------------------------------------------------------- the signs
+ *
+ * Each is drawn with a pen: strokes of straight lines through points of a
+ * sheet 4 wide and 6 high, two digits to a point, a space between
+ * strokes. */
+
+const char[] letter(char c)
+{
+    switch (c)
+    {
+    case '0': return "103041453616050110";
+    case '1': return "153620 1030";
+    case '2': return "0516364543004000";
+    case '3': return "05163645443313 3342413010 1001";
+    case '4': return "303602 0242";
+    case '5': return "46060413334241301001";
+    case '6': return "3616050110304142331302";
+    case '7': return "06464520";
+    case '8': return "13040516364544331302011030414233";
+    case '9': return "4233130405163645413010";
+    case 'A': return "00041636454440 0343";
+    case 'E': return "40000646 0333";
+    case 'H': return "0006 4046 0343";
+    case 'N': return "00064046";
+    case 'P': return "0006364544330300";
+    case 'R': return "00063645443303 2340";
+    case 'W': return "0600234046";
+    case 'Y': return "062346 2320";
+    default: return "";
+    }
+}
+
+typedef struct
+{
+    double x, y;
+} Place;
+
+/* A straight line of the pen. */
+typedef struct
+{
+    Place a, b;
+} Stroke;
+
+/* Lines in a row that grows, as Shells do. */
+typedef struct
+{
+    Stroke *at;
+    size_t count;
+} Strokes;
+
+void add_stroke(Strokes *v, Place a, Place b)
+{
+    v->at = grow(v->at, v->count, sizeof v->at[0]);
+    v->at[v->count++] = (Stroke){ a, b };
+}
+
+/* The point that two digits name, moved by `x`. */
+Place point(const char[] digits, double x)
+{
+    return (Place){ x + (digits[0] - '0'), digits[1] - '0' };
+}
+
+/* The pen's lines for one letter, moved by `x`. */
+void write_letter(Strokes *out, char c, double x)
+{
+    const char[] text = letter(c);
+    size_t i = 0;
+
+    while (i + 3 < len(text))
+    {
+        if (text[i] == ' ')
+            i++;
+        else if (text[i + 2] == ' ')
+            i += 3;
+        else
+        {
+            add_stroke(out, point(text[i..], x), point(text[i + 2..], x));
+            i += 2;
+        }
+    }
+}
+
+double length(Stroke l)
+{
+    double dx = l.b.x - l.a.x, dy = l.b.y - l.a.y;
+
+    return sqrt(dx * dx + dy * dy);
+}
+
+/* Places spread evenly along lines, as many as `out` has room for, put
+ * about the middle so that they are `wide` across to each side (or, for
+ * `wide` 0, 1 up and down). */
+void spread(Place[] out, const Stroke[] lines, double wide)
+{
+    double whole = 0.0, gone = 0.0, scale;
+    double left = 1.0e9, low = 1.0e9, right = -1.0e9, high = -1.0e9;
+    size_t at = 0;
+
+    for (size_t i = 0; i < len(lines); i++)
+    {
+        Stroke l = lines[i];
+
+        whole += length(l);
+        left = fmin(left, fmin(l.a.x, l.b.x));
+        low = fmin(low, fmin(l.a.y, l.b.y));
+        right = fmax(right, fmax(l.a.x, l.b.x));
+        high = fmax(high, fmax(l.a.y, l.b.y));
+    }
+    scale = wide > 0.0 ? 2.0 * wide / (right - left) : 2.0 / (high - low);
+    for (size_t k = 0; k < len(out); k++)
+    {
+        double want = whole * (k + 0.5) / len(out);
+        double u;
+        Stroke l;
+
+        while (gone + length(lines[at]) < want && at + 1 < len(lines))
+        {
+            gone += length(lines[at]);
+            at++;
+        }
+        l = lines[at];
+        u = clamp((want - gone) / length(l), 0.0, 1.0);
+        out[k].x = (l.a.x + (l.b.x - l.a.x) * u - 0.5 * (left + right)) * scale;
+        out[k].y = (l.a.y + (l.b.y - l.a.y) * u - 0.5 * (low + high)) * scale;
+    }
+}
+
+/* The places of a sign. */
+void place_sign(Place[] out, int which)
+{
+    Strokes lines = sign_lines(which);
+
+    spread(out, lines.at[0..lines.count], which == GREETING ? 1.0 : 0.0);
+    free(lines.at);
+}
+
+/* Corner k of n of a heart, by the usual curve, or of a five-pointed
+ * star. */
+Place corner(int which, int k, int n)
+{
+    double a = 2.0 * PI * (k % n) / n;
+    double r = k % 2 == 0 ? 1.0 : 0.42;
+
+    if (which == HEART)
+        return (Place){
+            16.0 * sin(a) * sin(a) * sin(a),
+            13.0 * cos(a) - 5.0 * cos(2.0 * a) - 2.0 * cos(3.0 * a) - cos(4.0 * a),
+        };
+    return (Place){ r * sin(a), r * cos(a) };
+}
+
+Strokes sign_lines(int which)
+{
+    Strokes lines = { 0 };
+
+    if (which < 10)
+        write_letter(&lines, (char)('0' + which), 0.0);
+    else if (which == GREETING)
+    {
+        const char[] text = "HAPPY NEW YEAR";
+        double x = 0.0;
+
+        for (size_t i = 0; i < len(text); i++)
+        {
+            write_letter(&lines, text[i], x);
+            x += text[i] == ' ' ? 3.0 : 5.6;
+        }
+    }
+    else
+    {
+        int n = which == HEART ? 60 : 10;
+
+        for (int k = 0; k < n; k++)
+            add_stroke(&lines, corner(which, k, n), corner(which, k + 1, n));
+    }
+    return lines;
+}
+
+/* -------------------------------------------------------------- the clock */
+
+typedef struct
+{
+    double hour, minute;
+} Hands;
+
+/* The angles of a clock's hands, hour and minute, `t` seconds after
+ * midnight, from twelve and the way they turn. */
+Hands hands(double t)
+{
+    double hours = t / 43200.0;
+    double minutes = t / 3600.0;
+
+    return (Hands){
+        (hours - floor(hours)) * 2.0 * PI, (minutes - floor(minutes)) * 2.0 * PI,
+    };
+}
+
+typedef struct
+{
+    time_t begins;           /* in seconds since 1970 */
+    int year;
+} NewYear;
+
+/* The new year that comes next after `moment` by this computer's clock
+ * and zone. */
+NewYear next_new_year(time_t moment)
+{
+    struct tm date;
+    int year;
+
+    localtime_r(&moment, &date);
+    year = date.tm_year + 1;
+    /* the first of January; summer time or not, C is to find out */
+    date = (struct tm){ .tm_mday = 1, .tm_year = year, .tm_isdst = -1 };
+    return (NewYear){ mktime(&date), year + 1900 };
+}
+
+/* Seconds since that new year by this computer's clock, to a millisecond. */
+double since(NewYear next)
+{
+    struct timespec t;
+    long ms;
+
+    clock_gettime(CLOCK_REALTIME, &t);
+    ms = (t.tv_sec - next.begins) * 1000 + t.tv_nsec / 1000000;
+    return ms / 1000.0;
+}
+
+/* ------------------------------------------------------------- the camera */
+
+typedef struct
+{
+    P3 eye, right, up, ahead;
+    double across;           /* how much the lens enlarges */
+    double down;
+    double shift;            /* how far up the picture is moved, in halves of it */
+} Camera;
+
+/* Where the camera is at time `t`, for a picture `shape` times as wide
+ * as high: on the near shore, drifting a little from side to side.  It
+ * looks level and its lens is shifted up, as for photographs of
+ * buildings, so that towers stand straight.  A narrow picture takes in
+ * more above and below, to keep the width. */
+Camera camera_at(double t, double shape)
+{
+    P3 eye = p3(26.0 * sin(t * 0.050), 15.0 + 3.0 * sin(t * 0.071), 0.0);
+    P3 ahead = unit(plus(p3(8.0 * sin(t * 0.037), 0.0, -AWAY),
+                         times(p3(eye.x, 0.0, 0.0), -0.93)));
+    P3 right = unit(cross(ahead, p3(0.0, 1.0, 0.0)));
+    double down = 1.96 * fmin(shape / 1.7, 1.0);
+
+    return (Camera){
+        eye, right, cross(right, ahead), ahead, down / shape, down, 0.60,
+    };
+}
+
+/* Where a point falls in a picture w by h, from its top left corner, and
+ * how far off it is: `see` in the shaders, in RinkaC. */
+P3 see(const Camera *c, P3 p, double w, double h)
+{
+    P3 q = plus(p, times(c->eye, -1.0));
+    double off = dot(q, c->ahead);
+
+    return p3((0.5 + 0.5 * dot(q, c->right) * c->across / off) * w,
+              (0.5 - 0.5 * (dot(q, c->up) * c->down / off - c->shift)) * h, off);
+}
+
+/* The other way: the place AWAY metres off that is seen at (u, v), each
+ * from 0 to 1 from the top left. */
+P3 aim(const Camera *c, double u, double v)
+{
+    P3 d = plus(c->ahead, plus(times(c->right, (2.0 * u - 1.0) / c->across),
+                               times(c->up, (1.0 - 2.0 * v + c->shift) / c->down)));
+
+    return plus(c->eye, times(d, (AWAY + c->eye.z) / fmax(-d.z, 0.05)));
+}
+
+/* ------------------------------------------------------------ the shaders
+ *
+ * Each is GLSL, the card's language, kept here as text.  The compiler
+ * joins the lines of a piece into one string; a shader is one piece or
+ * several, of which the card's driver makes one text again.  A vertex
+ * shader runs once for each corner or point; a fragment shader runs once
+ * for each pixel that is covered. */
+
+/* What every shader that places something shares: where the camera is
+ * and what it sees, and the clock. */
+const char *const COMMON =
+    "uniform vec4 eye;\n"
+    "uniform vec4 right;\n"
+    "uniform vec4 up;\n"
+    "uniform vec4 ahead;\n"
+    "uniform vec4 lens;       // how much the lens enlarges across and up; how far it is shifted\n"
+    "uniform vec4 clock;      // seconds; the picture's height; the angles of the tower clock's two hands\n"
+    "float hash(float n) { return fract(sin(n * 12.9898) * 43758.5453); }\n"
+    "float hash2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }\n"
+    "vec4 see(vec3 p)\n"
+    "{\n"
+    "    vec3 q = p - eye.xyz;\n"
+    "    float off = dot(q, ahead.xyz);\n"
+    "    if (off < 1.0) { return vec4(2.0, 2.0, 2.0, 1.0); }\n"
+    "    return vec4(dot(q, right.xyz) * lens.x, dot(q, up.xyz) * lens.y - lens.z * off, 0.0, off);\n"
+    "}\n"
+    "// Which way a place in the picture lies.\n"
+    "vec3 through(vec2 uv)\n"
+    "{\n"
+    "    vec2 at = (uv * 2.0 - 1.0 + vec2(0.0, lens.z)) / lens.xy;\n"
+    "    return normalize(ahead.xyz + right.xyz * at.x + up.xyz * at.y);\n"
+    "}\n";
+
+/* One triangle that covers the whole picture, for the shaders that work
+ * on every pixel. */
+const char *const WHOLE_VERTEX[] = {
+    ("#version 330 core\n"
+     "out vec2 uv;\n"
+     "void main()\n"
+     "{\n"
+     "    uv = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);\n"
+     "    gl_Position = vec4(uv * 2.0 - 1.0, 0.0, 1.0);\n"
+     "}\n"),
+};
+
+/* A shell's stars and their trails. No corner is sent: each finds from
+ * its number alone which star it belongs to and how far back along the
+ * trail, and from the shell's age where that star was then. */
+const char *const SPARK_VERTEX[] = {
+    ("#version 330 core\n"
+     "out vec3 light;\n"
+     "uniform vec4 burst;      // where it bursts; seconds since\n"
+     "uniform vec4 shell;      // its kind; how far its stars fly; how long they burn; a number of its own\n"
+     "uniform vec4 tint;       // the first colour; how many stars\n"
+     "uniform vec4 turned;     // the second colour; pieces in a trail (0: the stars themselves, as points)\n"
+     "uniform vec4 motion;     // seconds to a piece of trail; how soon the air stops a star; how fast it falls; the wind\n"
+     "uniform sampler2D shape_at;\n"),
+    COMMON,
+    ("// Where star `i` is, `t` seconds after the burst.\n"
+     "vec3 flown(float i, float t)\n"
+     "{\n"
+     "    int kind = int(shell.x);\n"
+     "    float seed = shell.w;\n"
+     "    float far = 1.0 - exp(-motion.y * t);\n"
+     "    float reach = shell.y * (0.93 + 0.14 * hash(i * 1.7 + seed));\n"
+     "    vec3 p = burst.xyz;\n"
+     "    if (kind == 5)\n"
+     "    {\n"
+     "        // A sign: each star flies to its place in it and hangs there.\n"
+     "        vec2 to = texelFetch(shape_at, ivec2(int(i * 1024.0 / tint.w), int(seed)), 0).xy;\n"
+     "        float late = max(t - shell.z * 0.72, 0.0);\n"
+     "        p.xy += to * shell.y * (1.0 - exp(-5.0 * t));\n"
+     "        p += (vec3(hash(i), hash(i + 0.3), hash(i + 0.6)) - 0.5) * 9.0 * late;\n"
+     "        p.y -= 7.0 * late * late;\n"
+     "        return p;\n"
+     "    }\n"
+     "    if (kind == 6)\n"
+     "    {\n"
+     "        // A shell going up: `shell.y` high in `shell.z` seconds, drifting `wind` aside.\n"
+     "        float u = min(t / shell.z, 1.0);\n"
+     "        p.y += shell.y * u * (2.0 - u);\n"
+     "        p.x += motion.w * u + 0.7 * sin(t * 9.0 + seed) * (1.0 - u);\n"
+     "        return p;\n"
+     "    }\n"
+     "    vec3 d;\n"
+     "    if (kind == 7)\n"
+     "    {\n"
+     "        // A mine: a fan of stars thrown up from a barge.\n"
+     "        d = normalize(vec3((hash(i * 2.3 + seed) - 0.5) * 0.62 + motion.w * 0.05, 1.0, (hash(i * 3.9 + seed) - 0.5) * 0.3));\n"
+     "        reach *= 0.45 + 0.55 * hash(i * 5.3 + seed);\n"
+     "    }\n"
+     "    else if (kind == 2)\n"
+     "    {\n"
+     "        // A palm: a few thick arms, each of many stars.\n"
+     "        float arm = mod(i, 13.0);\n"
+     "        float a = arm * 2.39996 + seed;\n"
+     "        float y = 0.75 - 1.05 * (arm + 0.5) / 13.0;\n"
+     "        d = vec3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y));\n"
+     "        d += (vec3(hash(i + seed), hash(i * 1.3 + seed), hash(i * 1.9 + seed)) - 0.5) * 0.10;\n"
+     "        reach *= 0.55 + 0.45 * hash(i * 2.9 + seed);\n"
+     "    }\n"
+     "    else\n"
+     "    {\n"
+     "        float n = tint.w;\n"
+     "        float k = i;\n"
+     "        if (kind == 3 || kind == 4) { k = floor(i / 4.0); n = n / 4.0; }\n"
+     "        float y = 1.0 - 2.0 * (k + 0.5) / n;\n"
+     "        float a = k * 2.39996 + seed;\n"
+     "        d = vec3(cos(a) * sqrt(1.0 - y * y), y, sin(a) * sqrt(1.0 - y * y));\n"
+     "        if (kind == 1 && mod(i, 3.0) > 0.5)\n"
+     "        {\n"
+     "            // A ring, seen a little from the side, about a small ball.\n"
+     "            a = 6.28318 * k / n * 1.0;\n"
+     "            vec3 u = normalize(vec3(cos(seed), 0.35 * sin(seed * 3.0), 0.55));\n"
+     "            vec3 v = normalize(cross(u, vec3(0.3 * sin(seed * 5.0), 0.45, 1.0)));\n"
+     "            d = u * cos(a) + v * sin(a);\n"
+     "            reach = shell.y;\n"
+     "        }\n"
+     "        else if (kind == 1) { reach *= 0.42; }\n"
+     "        else if (kind == 9 && mod(i, 3.0) < 0.5) { reach *= 0.45; }\n"
+     "    }\n"
+     "    p += d * reach * far;\n"
+     "    p.y -= motion.z * (t - far / motion.y);\n"
+     "    p.x += motion.w * t;\n"
+     "    return p;\n"
+     "}\n"
+     "void main()\n"
+     "{\n"
+     "    int kind = int(shell.x);\n"
+     "    float seed = shell.w;\n"
+     "    float pieces = turned.w;\n"
+     "    float id = float(gl_VertexID);\n"
+     "    float i = id;\n"
+     "    float j = 0.0;\n"
+     "    if (pieces > 0.5)\n"
+     "    {\n"
+     "        float piece = floor(id * 0.5);\n"
+     "        i = floor(piece / pieces);\n"
+     "        j = mod(piece, pieces) + mod(id, 2.0);\n"
+     "    }\n"
+     "    float age = burst.w;\n"
+     "    float then = max(age - j * motion.x, 0.0);   // when this bit of the trail was left\n"
+     "    float since = age - then;\n"
+     "    float luck = hash(i * 3.1 + seed);\n"
+     "    float life = shell.z * (0.78 + 0.30 * luck);\n"
+     "    if (kind == 6) { life = shell.z; }\n"
+     "    vec3 p = flown(i, then);\n"
+     "    float b = 1.0 - smoothstep(0.72, 1.0, then / life);\n"
+     "    vec3 c = mix(tint.rgb, turned.rgb, smoothstep(0.30, 0.55, then / life));\n"
+     "    if (kind == 1 || kind == 9) { c = (mod(i, 3.0) < 0.5) ? turned.rgb : tint.rgb; }\n"
+     "    if (kind == 6 || kind == 7) { c = mix(tint.rgb, turned.rgb, luck); }\n"
+     "    if (kind == 3)\n"
+     "    {\n"
+     "        // Each star breaks into four, crosswise.\n"
+     "        float t = then - shell.z * 0.34;\n"
+     "        if (t > 0.0)\n"
+     "        {\n"
+     "            float a = mod(i, 4.0) * 1.5708 + floor(i / 4.0);\n"
+     "            p += (cos(a) * right.xyz + sin(a) * up.xyz) * shell.y * 0.42 * (1.0 - exp(-2.6 * t));\n"
+     "            c = turned.rgb;\n"
+     "        }\n"
+     "        else { b *= 0.35 * exp(-4.0 * max(age - shell.z * 0.34, 0.0)); }\n"
+     "    }\n"
+     "    if (kind == 4)\n"
+     "    {\n"
+     "        // Each star ends in a small burst of white sparks.\n"
+     "        float fuse = shell.z * (0.45 + 0.35 * hash(floor(i / 4.0) * 1.9 + seed));\n"
+     "        float t = then - fuse;\n"
+     "        if (t > 0.0)\n"
+     "        {\n"
+     "            vec3 d = vec3(hash(i * 1.1 + seed), hash(i * 1.7 + seed), hash(i * 2.1 + seed)) - 0.5;\n"
+     "            p = flown(i, fuse) + normalize(d) * 11.0 * (1.0 - exp(-5.0 * t));\n"
+     "            b = 4.0 * exp(-3.2 * t) * step(0.35, hash(i + floor(age * 30.0)));\n"
+     "            c = vec3(1.0, 0.86, 0.62);\n"
+     "        }\n"
+     "        else { b *= 0.35; }\n"
+     "    }\n"
+     "    if (kind == 8 && then > 0.5)\n"
+     "    {\n"
+     "        // Strobes: dark, and flashing each in its own time.\n"
+     "        b *= (hash(i * 7.7 + floor(age * 9.0 + luck * 9.0)) > 0.80) ? 3.4 : 0.10;\n"
+     "    }\n"
+     "    if (kind == 5) { b = (1.0 - smoothstep(0.75, 1.0, then / life)) * (0.75 + 0.45 * sin(age * 7.0 + luck * 60.0)); }\n"
+     "    // Stars start white hot.\n"
+     "    c = mix(c, vec3(1.0, 0.93, 0.80), 0.75 * exp(-7.0 * then) * float(kind != 5 && kind != 6));\n"
+     "    if (pieces > 0.5)\n"
+     "    {\n"
+     "        // What a star leaves behind it sinks, spreads, cools and glitters.\n"
+     "        float left = 1.0 - j / pieces;\n"
+     "        b *= left * left * 0.62;\n"
+     "        float glitter = hash(i * 0.71 + floor(j) * 1.37 + floor(age * 24.0) * 0.113);\n"
+     "        b *= mix(1.0, 0.35 + 1.5 * glitter * glitter, smoothstep(0.05, 0.6, since));\n"
+     "        p.y -= 2.2 * since * since;\n"
+     "        p.xz += vec2(sin(then * 31.0 + i * 2.4), cos(then * 27.0 + i * 1.7)) * since * (kind == 6 ? 1.6 : 0.9);\n"
+     "        c = mix(c, c * vec3(1.0, 0.62, 0.32), smoothstep(0.1, 1.2, since));\n"
+     "    }\n"
+     "    else { b *= 1.7; }\n"
+     "    light = c * b;\n"
+     "    gl_Position = see(p);\n"
+     "    // Both ends of a piece must go together, or a line would be drawn to\n"
+     "    // where the other is put: the piece is gone when its older end was\n"
+     "    // left by a star already out.\n"
+     "    float older = max(age - (floor(j) + ((pieces > 0.5) ? 1.0 - mod(id, 2.0) : 0.0)) * motion.x, 0.0);\n"
+     "    if (age < 0.0 || older > life * ((kind == 4) ? 1.35 : 1.0)) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); }\n"
+     "    gl_PointSize = clamp(clock.y * 0.5 * lens.y * 2.0 / gl_Position.w, 2.0, 9.0);\n"
+     "}\n"),
+};
+
+/* A piece of trail; the card softens the line's edges through the last
+ * number. */
+const char *const TRAIL_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec3 light;\n"
+     "out vec4 colour;\n"
+     "void main() { colour = vec4(light, 1.0); }\n"),
+};
+
+/* A star itself: a round soft point. */
+const char *const STAR_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec3 light;\n"
+     "out vec4 colour;\n"
+     "void main()\n"
+     "{\n"
+     "    vec2 q = gl_PointCoord * 2.0 - 1.0;\n"
+     "    colour = vec4(light * exp(-3.2 * dot(q, q)), 1.0);\n"
+     "}\n"),
+};
+
+/* The smoke, a quarter the size of the picture: where shells have burst
+ * it hangs and drifts, and whatever is burning lights it. Its thickness
+ * goes in the last number. */
+const char *const HAZE_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec2 uv;\n"
+     "out vec4 colour;\n"
+     "uniform vec4 light_at[12];     // where the brightest shells are, and how big\n"
+     "uniform vec4 light_of[12];     // their light; how much of it is the flash\n"
+     "uniform vec4 puff_at[20];      // smoke: where, and how much\n"),
+    COMMON,
+    ("float noise(vec2 p)\n"
+     "{\n"
+     "    vec2 i = floor(p);\n"
+     "    vec2 f = p - i;\n"
+     "    f = f * f * (3.0 - 2.0 * f);\n"
+     "    return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + 1.0), f.x), f.y);\n"
+     "}\n"
+     "float cloud(vec2 p)\n"
+     "{\n"
+     "    float sum = 0.0;\n"
+     "    float part = 0.5;\n"
+     "    for (int i = 0; i < 5; i++)\n"
+     "    {\n"
+     "        sum += part * noise(p);\n"
+     "        p = mat2(1.6, 1.2, -1.2, 1.6) * p + 3.1;\n"
+     "        part *= 0.5;\n"
+     "    }\n"
+     "    return sum;\n"
+     "}\n"
+     "void main()\n"
+     "{\n"
+     "    vec3 d = through(uv);\n"
+     "    if (d.y < -0.12) { colour = vec4(0.0); return; }\n"
+     "    vec2 at = eye.xy + d.xy * (380.0 / max(-d.z, 0.05));\n"
+     "    vec2 q = at * 0.013 + vec2(-clock.x * 0.045, clock.x * 0.012);\n"
+     "    float curl = cloud(q * 0.6 + 7.0);\n"
+     "    float wisp = cloud(q + curl * 1.7);\n"
+     "    float much = 0.05;\n"
+     "    for (int i = 0; i < 20; i++)\n"
+     "    {\n"
+     "        vec2 off = (at - puff_at[i].xy) / puff_at[i].z;\n"
+     "        much += puff_at[i].w * exp(-dot(off, off) * (0.6 + 1.3 * curl));\n"
+     "    }\n"
+     "    float smoke = 1.0 - exp(-much * (0.05 + 1.5 * smoothstep(0.30, 0.75, wisp)));\n"
+     "    vec3 sum = vec3(0.0);\n"
+     "    for (int i = 0; i < 12; i++)\n"
+     "    {\n"
+     "        vec2 off = at - light_at[i].xy;\n"
+     "        float r2 = dot(off, off);\n"
+     "        float size = light_at[i].w;\n"
+     "        sum += light_of[i].rgb * (smoke * 0.085 / (1.0 + r2 / (size * size)) + 0.006 / (1.0 + r2 / (size * size * 0.4))\n"
+     "                                  + 0.7 * light_of[i].w * exp(-r2 / (size * size * 0.035)));\n"
+     "    }\n"
+     "    // The town's own light on the smoke.\n"
+     "    sum += smoke * vec3(0.007, 0.006, 0.008);\n"
+     "    colour = vec4(sum, smoke);\n"
+     "}\n"),
+};
+
+/* The night over the town: stars, the lit smoke, and the town itself,
+ * windows, clock tower and all. */
+const char *const SKY_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec2 uv;\n"
+     "out vec4 colour;\n"
+     "uniform sampler2D haze;\n"
+     "uniform vec4 glare;      // the light of all that is burning\n"),
+    COMMON,
+    ("// The town's outline, one row of houses: how high it is at `x`, and\n"
+     "// where in the house `x` is (0 to 1).\n"
+     "vec3 row(float x, float wide, float salt, float low, float tall)\n"
+     "{\n"
+     "    float n = floor(x / wide);\n"
+     "    float a = hash(n * 1.31 + salt);\n"
+     "    float middle = (n + 0.5) * wide;\n"
+     "    float rise = exp(-pow((middle - 150.0) / 170.0, 2.0)) + 0.75 * exp(-pow((middle + 420.0) / 130.0, 2.0));\n"
+     "    float high = low + tall * (0.25 * a + rise * (0.35 + 0.65 * hash(n * 2.17 + salt)));\n"
+     "    float f = fract(x / wide);\n"
+     "    float narrow = 0.04 + 0.12 * hash(n + salt * 3.0);\n"
+     "    if (f < narrow || f > 1.0 - narrow) { high = low * 0.6; }\n"
+     "    // Some step in toward the top.\n"
+     "    else if (a > 0.55 && abs(f - 0.5) > 0.24) { high *= 0.86; }\n"
+     "    return vec3(high, f, n + salt * 57.0);\n"
+     "}\n"
+     "vec3 windows(vec2 p, float house, float lit)\n"
+     "{\n"
+     "    vec2 cell = p / vec2(4.6, 5.4);\n"
+     "    vec2 n = floor(cell);\n"
+     "    vec2 f = cell - n;\n"
+     "    float on = step(1.0 - lit, hash2(n + house * 1.7)) * step(0.22, f.x) * step(f.x, 0.80) * step(0.28, f.y) * step(f.y, 0.78);\n"
+     "    float warm = hash2(n * 1.3 + house);\n"
+     "    return on * mix(vec3(0.34, 0.19, 0.07), vec3(0.20, 0.23, 0.27), step(0.72, warm)) * (0.35 + 0.9 * warm);\n"
+     "}\n"
+     "void main()\n"
+     "{\n"
+     "    vec3 d = through(uv);\n"
+     "    // Nearer than the far shore is water, which is made last.\n"
+     "    if (eye.y + d.y * (900.0 / max(-d.z, 0.05)) < 0.0) { colour = vec4(0.0, 0.0, 0.0, 1.0); return; }\n"
+     "    float e = max(d.y, 0.0);\n"
+     "    vec4 smoke = texture(haze, uv);\n"
+     "    vec3 c = mix(vec3(0.010, 0.012, 0.028), vec3(0.0012, 0.0022, 0.009), smoothstep(0.0, 0.55, e));\n"
+     "    c += vec3(0.040, 0.022, 0.012) * exp(-e * 11.0);\n"
+     "    // Stars: a chance of one in each square of a grid on the sky.\n"
+     "    vec2 grid = vec2(atan(d.x, -d.z), asin(d.y)) * 60.0;\n"
+     "    vec2 n = floor(grid);\n"
+     "    float luck = hash2(n);\n"
+     "    vec2 spot = vec2(hash2(n + 3.7), hash2(n + 9.1)) * 0.8 + 0.1;\n"
+     "    float r = length(grid - n - spot);\n"
+     "    c += vec3(0.8, 0.88, 1.0) * exp(-r * r * 500.0) * step(0.62, luck) * (luck - 0.55) * 0.8 * (0.8 + 0.2 * sin(clock.x * 2.0 + luck * 99.0));\n"
+     "    c = c * (1.0 - 0.85 * smoke.a) + smoke.rgb;\n"
+     "    // The town, about 900 metres off across the water, in two rows.\n"
+     "    vec2 far = eye.xy + d.xy * (900.0 / max(-d.z, 0.05));\n"
+     "    if (far.y < 260.0)\n"
+     "    {\n"
+     "        vec3 back = row(far.x + 13.0, 46.0, 2.0, 26.0, 150.0);\n"
+     "        if (far.y < back.x)\n"
+     "        {\n"
+     "            c = vec3(0.0055, 0.0065, 0.013) + windows(far, back.z, 0.34) * 0.55 + glare.rgb * 0.0035;\n"
+     "            c += vec3(0.020, 0.012, 0.007) * exp(-far.y * 0.05);\n"
+     "        }\n"
+     "        float mast = abs(fract((far.x + 13.0) / 46.0) - 0.5) * 46.0;\n"
+     "        float top = row((floor((far.x + 13.0) / 46.0) + 0.5) * 46.0, 46.0, 2.0, 26.0, 150.0).x;\n"
+     "        if (top > 118.0)\n"
+     "        {\n"
+     "            if (mast < 0.7 && far.y >= top && far.y < top + 26.0) { c = vec3(0.004); }\n"
+     "            float lamp = length(vec2(mast, far.y - top - 26.0));\n"
+     "            c += vec3(1.0, 0.06, 0.03) * exp(-lamp * lamp * 0.35) * (0.5 + 0.5 * sin(clock.x * 2.6 + top));\n"
+     "        }\n"
+     "        vec3 front = row(far.x, 33.0, 5.0, 15.0, 64.0);\n"
+     "        if (far.y < front.x)\n"
+     "        {\n"
+     "            c = vec3(0.0030, 0.0036, 0.0075) + windows(far + 1.7, front.z, 0.42) * 0.8 + glare.rgb * 0.0055 * (0.4 + 0.6 * front.y);\n"
+     "            c += vec3(0.030, 0.017, 0.008) * exp(-far.y * 0.10);\n"
+     "        }\n"
+     "        // Lamps along the quay.\n"
+     "        float lamp = length(vec2((fract(far.x / 17.0) - 0.5) * 17.0, far.y - 5.0));\n"
+     "        c += vec3(1.0, 0.62, 0.28) * 0.9 * exp(-lamp * lamp * 0.45);\n"
+     "        // The clock tower stands nearer, on the left.\n"
+     "        vec2 t = eye.xy + d.xy * (640.0 / max(-d.z, 0.05)) - vec2(-268.0, 0.0);\n"
+     "        float half_wide = (t.y < 92.0) ? 13.0 : ((t.y < 134.0) ? 19.0 : ((t.y < 139.0) ? 21.5 : 17.0 * (1.0 - (t.y - 139.0) / 44.0)));\n"
+     "        if (t.y < 183.0 && abs(t.x) < half_wide)\n"
+     "        {\n"
+     "            c = vec3(0.020, 0.016, 0.013) * (0.55 + 0.45 * smoothstep(0.0, 130.0, t.y)) * (0.8 + 0.2 * step(0.5, fract(t.y / 7.0)));\n"
+     "            c += glare.rgb * 0.006 * (0.5 + 0.5 * t.x / half_wide);\n"
+     "            if (t.y < 86.0 && t.y > 8.0) { c += vec3(0.30, 0.17, 0.06) * step(abs(abs(t.x) - 6.0), 1.3) * step(0.45, fract(t.y / 13.0)); }\n"
+     "            if (t.y > 139.0) { c = vec3(0.008, 0.017, 0.016) + glare.rgb * 0.005; }\n"
+     "            vec2 q = t - vec2(0.0, 113.0);\n"
+     "            float ring = length(q);\n"
+     "            float px = 640.0 * 2.0 / (clock.y * lens.y);        // a pixel, in metres there\n"
+     "            if (ring < 17.0)\n"
+     "            {\n"
+     "                vec3 face = vec3(0.80, 0.68, 0.44) * (1.0 - 0.25 * ring / 17.0);\n"
+     "                float a = atan(q.x, q.y);\n"
+     "                float mark = abs(fract(a / 6.28318 * 12.0 + 0.5) - 0.5) / 12.0 * 6.28318 * ring;\n"
+     "                float ink = smoothstep(px, 0.0, mark - 0.55) * step(12.6, ring) * step(ring, 15.6);\n"
+     "                vec2 h = vec2(sin(clock.z), cos(clock.z));\n"
+     "                vec2 m = vec2(sin(clock.w), cos(clock.w));\n"
+     "                ink = max(ink, smoothstep(px, 0.0, length(q - h * clamp(dot(q, h), -1.5, 8.5)) - 1.10));\n"
+     "                ink = max(ink, smoothstep(px, 0.0, length(q - m * clamp(dot(q, m), -2.0, 13.5)) - 0.65));\n"
+     "                c = mix(face, vec3(0.012, 0.010, 0.010), ink);\n"
+     "            }\n"
+     "            else if (ring < 18.2) { c = vec3(0.10, 0.075, 0.03); }\n"
+     "        }\n"
+     "    }\n"
+     "    colour = vec4(c, 1.0);\n"
+     "}\n"),
+};
+
+/* The picture at a quarter of its size, each pixel the mean of sixteen.
+ * `reach.z` is light too weak to glow. */
+const char *const SHRINK_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec2 uv;\n"
+     "out vec4 colour;\n"
+     "uniform sampler2D from;\n"
+     "uniform vec4 reach;\n"
+     "void main()\n"
+     "{\n"
+     "    vec3 c = 0.25 * (texture(from, uv + vec2(-reach.x, -reach.y)).rgb + texture(from, uv + vec2(reach.x, -reach.y)).rgb\n"
+     "                     + texture(from, uv + vec2(-reach.x, reach.y)).rgb + texture(from, uv + vec2(reach.x, reach.y)).rgb);\n"
+     "    colour = vec4(max(c - reach.z, 0.0), 1.0);\n"
+     "}\n"),
+};
+
+/* A blur along one line: nine readings weighted as a bell curve. */
+const char *const BLUR_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec2 uv;\n"
+     "out vec4 colour;\n"
+     "uniform sampler2D from;\n"
+     "uniform vec4 reach;\n"
+     "void main()\n"
+     "{\n"
+     "    vec4 sum = texture(from, uv) * 0.227027;\n"
+     "    sum += (texture(from, uv + reach.xy) + texture(from, uv - reach.xy)) * 0.1945946;\n"
+     "    sum += (texture(from, uv + 2.0 * reach.xy) + texture(from, uv - 2.0 * reach.xy)) * 0.1216216;\n"
+     "    sum += (texture(from, uv + 3.0 * reach.xy) + texture(from, uv - 3.0 * reach.xy)) * 0.054054;\n"
+     "    sum += (texture(from, uv + 4.0 * reach.xy) + texture(from, uv - 4.0 * reach.xy)) * 0.016216;\n"
+     "    colour = sum;\n"
+     "}\n"),
+};
+
+/* The finished pixel: the water, which gives back the sky and town
+ * broken up by its ripples; the glow; and a curve like film's. */
+const char *const FINISH_FRAGMENT[] = {
+    ("#version 330 core\n"
+     "in vec2 uv;\n"
+     "out vec4 colour;\n"
+     "uniform sampler2D scene;\n"
+     "uniform sampler2D glow;\n"
+     "uniform sampler2D wide_glow;\n"
+     "uniform vec4 fade;       // how far the picture has faded in\n"),
+    COMMON,
+    ("float swell(vec2 p)\n"
+     "{\n"
+     "    vec2 i = floor(p);\n"
+     "    vec2 f = p - i;\n"
+     "    f = f * f * (3.0 - 2.0 * f);\n"
+     "    return mix(mix(hash2(i), hash2(i + vec2(1.0, 0.0)), f.x), mix(hash2(i + vec2(0.0, 1.0)), hash2(i + 1.0), f.x), f.y) - 0.5;\n"
+     "}\n"
+     "// What is seen along `d`, sharp or soft.\n"
+     "vec3 seen(vec3 d, float soft)\n"
+     "{\n"
+     "    float off = max(dot(d, ahead.xyz), 0.05);\n"
+     "    vec2 at = 0.5 + 0.5 * vec2(dot(d, right.xyz) * lens.x, dot(d, up.xyz) * lens.y) / off - vec2(0.0, 0.5 * lens.z);\n"
+     "    float out_of = smoothstep(1.25, 0.95, at.y);\n"
+     "    at = clamp(at, 0.002, 0.998);\n"
+     "    return mix(texture(scene, at).rgb, texture(glow, at).rgb, soft) * out_of;\n"
+     "}\n"
+     "void main()\n"
+     "{\n"
+     "    vec3 c = texture(scene, uv).rgb;\n"
+     "    vec3 d = through(uv);\n"
+     "    if (eye.y + d.y * (900.0 / max(-d.z, 0.05)) < 0.0)\n"
+     "    {\n"
+     "        float far = min(eye.y / -d.y, 900.0);\n"
+     "        vec2 at = eye.xz + d.xz * far;\n"
+     "        float t = clock.x;\n"
+     "        vec2 big = vec2(swell(at * vec2(0.07, 0.16) + vec2(t * 0.35, t * 0.55)), swell(at * vec2(0.08, 0.19) + vec2(-t * 0.25, t * 0.6) + 40.0));\n"
+     "        vec2 small = vec2(swell(at * vec2(0.36, 0.75) + vec2(t * 0.9, -t * 1.1) + 9.0), swell(at * vec2(0.33, 0.85) + vec2(-t, t * 1.2) + 70.0));\n"
+     "        vec2 lean = big * 0.24 + small * 0.22 * clamp(260.0 / far, 0.25, 1.0);\n"
+     "        vec3 r = reflect(d, normalize(vec3(lean.x * 0.55, 1.0, lean.y)));\n"
+     "        r.y = abs(r.y) + 0.004;\n"
+     "        vec3 s = reflect(d, normalize(vec3(-lean.y * 0.4, 1.0, lean.x * 1.5 + 0.03)));\n"
+     "        s.y = abs(s.y) + 0.004;\n"
+     "        float gives = 0.06 + 0.94 * pow(1.0 - min(-d.y + abs(lean.y) * 0.4, 1.0), 4.0);\n"
+     "        vec3 back = 0.60 * seen(normalize(r), 0.35) + 0.40 * seen(normalize(s), 0.75);\n"
+     "        // The slopes too small to see draw every light out toward us.\n"
+     "        for (int i = 0; i < 4; i++)\n"
+     "        {\n"
+     "            vec3 q = vec3(d.x + lean.x * 0.3, 0.10 + 0.12 * float(i) + lean.y * 0.4, d.z);\n"
+     "            back += 0.22 * seen(normalize(q), 1.0);\n"
+     "        }\n"
+     "        c += vec3(0.0010, 0.0022, 0.0048) + back * gives;\n"
+     "        // Five barges, from which it is all fired.\n"
+     "        float to = (-380.0 - eye.z) / min(d.z, -0.05);\n"
+     "        vec2 b = eye.xy + d.xy * to;\n"
+     "        float along = b.x - 100.0 * floor(b.x / 100.0 + 0.5);\n"
+     "        if (abs(b.x) < 230.0 && b.y > -0.5 && b.y < 3.2 + 1.4 * step(abs(along), 5.0) && abs(along) < 13.0) { c = vec3(0.004, 0.005, 0.008); }\n"
+     "        vec2 lamp = vec2(abs(along) - 12.0, b.y - 4.2);\n"
+     "        if (abs(b.x) < 230.0) { c += vec3(1.0, 0.25, 0.08) * exp(-dot(lamp, lamp) * 1.6) * 0.7; }\n"
+     "    }\n"
+     "    c += 0.60 * texture(glow, uv).rgb + 0.75 * texture(wide_glow, uv).rgb;\n"
+     "    vec2 off = uv - 0.5;\n"
+     "    c *= (1.0 - 0.7 * dot(off, off)) * fade.x;\n"
+     "    vec3 shown = pow(1.0 - exp(-c * 1.6), vec3(0.4545));\n"
+     "    float grain = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);\n"
+     "    colour = vec4(shown + (grain - 0.5) / 255.0, 1.0);\n"
+     "}\n"),
+};
+
+/* --------------------------------------------------------------- the card */
+
+/* The window and its OpenGL context: C's objects, destroyed in the
+ * reverse of the order they were made.  Everything made on the card goes
+ * with the context. */
+typedef struct
+{
+    SDL_Window *window;
+    void *context;
+} Card;
+
+void shut(Card card)
+{
+    SDL_GL_DeleteContext(card.context);
+    SDL_DestroyWindow(card.window);
+    SDL_Quit();
+}
+
+/* A window with OpenGL 3.3 behind it, or the whole screen.  `hidden` is
+ * for the runs that only save a picture or check: the card works just
+ * the same for a window that is never shown. */
+Card open_card(bool hidden, bool full)
+{
+    Card card;
+    unsigned flags = hidden ? SDL_WINDOW_OPENGL | SDL_WINDOW_HIDDEN
+                       : SDL_WINDOW_OPENGL;
+
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
+        give_up("%s", SDL_GetError());
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK,
+                        SDL_GL_CONTEXT_PROFILE_CORE);
+    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
+    if (full)
+        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+    card.window = SDL_CreateWindow("Fireworks", SDL_WINDOWPOS_CENTERED,
+                                   SDL_WINDOWPOS_CENTERED, 1280, 720, flags);
+    if (!card.window)
+        give_up("%s", SDL_GetError());
+    card.context = SDL_GL_CreateContext(card.window);
+    if (!card.context)
+        give_up("%s", SDL_GetError());
+    /* A new picture each time the screen is ready for one, and no
+     * oftener. */
+    SDL_GL_SetSwapInterval(hidden ? 0 : 1);
+    return card;
+}
+
+/* A shader compiled by the card's driver, which is told why if it will
+ * not. */
+unsigned shader(unsigned kind, const char *const[] text)
+{
+    unsigned s = glCreateShader(kind);
+    int fine = 0;
+    char said[2048] = { 0 };
+
+    glShaderSource(s, (int)len(text), text.ptr, NULL);
+    glCompileShader(s);
+    glGetShaderiv(s, GL_COMPILE_STATUS, &fine);
+    if (!fine)
+    {
+        glGetShaderInfoLog(s, len(said) - 1, NULL, said);
+        give_up("a shader would not compile: %s", said);
+    }
+    return s;
+}
+
+/* A vertex shader and a fragment shader joined into a program. */
+unsigned program(const char *const[] vertex, const char *const[] fragment)
+{
+    unsigned v = shader(GL_VERTEX_SHADER, vertex);
+    unsigned f = shader(GL_FRAGMENT_SHADER, fragment);
+    unsigned p = glCreateProgram();
+    int fine = 0;
+    char said[2048] = { 0 };
+
+    glAttachShader(p, v);
+    glAttachShader(p, f);
+    glLinkProgram(p);
+    glGetProgramiv(p, GL_LINK_STATUS, &fine);
+    if (!fine)
+    {
+        glGetProgramInfoLog(p, len(said) - 1, NULL, said);
+        give_up("a program would not link: %s", said);
+    }
+    return p;
+}
+
+/* Four numbers given to a program in use, under a name its shaders know. */
+void give(unsigned p, const char *name, double x, double y, double z, double w)
+{
+    glUniform4f(glGetUniformLocation(p, name), (float)x, (float)y, (float)z,
+                (float)w);
+}
+
+/* Which texture unit a program reads under a name. */
+void give_unit(unsigned p, const char *name, int unit)
+{
+    glUniform1i(glGetUniformLocation(p, name), unit);
+}
+
+/* A picture on the card, w by h, of the kind `inner`, read smoothly
+ * between its pixels or not. */
+unsigned new_texture(int w, int h, unsigned inner, bool smooth)
+{
+    unsigned t = 0;
+    int how = smooth ? GL_LINEAR : GL_NEAREST;
+
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, inner, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                 NULL);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, how);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, how);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+/* Something to draw into that is a texture and not the window. */
+unsigned new_target(unsigned texture)
+{
+    unsigned f = 0;
+
+    glGenFramebuffers(1, &f);
+    glBindFramebuffer(GL_FRAMEBUFFER, f);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0,
+                           GL_TEXTURE_2D, texture, 0);
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
+        give_up("the card will not draw into a texture of floats");
+    return f;
+}
+
+unsigned new_list(void)
+{
+    unsigned a = 0;
+
+    glGenVertexArrays(1, &a);
+    glBindVertexArray(a);
+    return a;
+}
+
+/* How much is asked of the card: the picture's size and the number of
+ * stars, in hundredths. */
+typedef struct
+{
+    int size, stars;
+} Quality;
+
+const Quality QUALITIES[] = { { 100, 100 }, { 80, 80 }, { 65, 60 }, { 50, 40 } };
+
+/* What pictures are drawn into, all of a size that goes with the window. */
+typedef struct
+{
+    int out_w, out_h;
+    int w, h;
+    unsigned scene, scene_to;
+    unsigned haze, haze_to;
+    unsigned glow[2], glow_to[2];
+    unsigned wide[2], wide_to[2];
+} Plates;
+
+Plates new_plates(int out_w, int out_h, Quality q)
+{
+    int w = out_w * q.size / 100, h = out_h * q.size / 100;
+    Plates p = { .out_w = out_w, .out_h = out_h };
+
+    if (w < 16)
+        w = 16;
+    if (h < 16)
+        h = 16;
+    p.w = w;
+    p.h = h;
+    p.scene = new_texture(w, h, GL_RGBA16F, true);
+    p.scene_to = new_target(p.scene);
+    p.haze = new_texture(w / 4, h / 4, GL_RGBA16F, true);
+    p.haze_to = new_target(p.haze);
+    for (size_t i = 0; i < 2; i++)
+    {
+        p.glow[i] = new_texture(w / 4, h / 4, GL_RGBA16F, true);
+        p.glow_to[i] = new_target(p.glow[i]);
+        p.wide[i] = new_texture(w / 16, h / 16, GL_RGBA16F, true);
+        p.wide_to[i] = new_target(p.wide[i]);
+    }
+    return p;
+}
+
+/* The card's memory given back, before plates of another size are made. */
+void free_plates(const Plates *p)
+{
+    unsigned textures[] = {
+        p->scene, p->haze, p->glow[0], p->glow[1], p->wide[0], p->wide[1],
+    };
+    unsigned targets[] = {
+        p->scene_to, p->haze_to, p->glow_to[0], p->glow_to[1],
+        p->wide_to[0], p->wide_to[1],
+    };
+
+    glDeleteFramebuffers(len(targets), targets);
+    glDeleteTextures(len(textures), textures);
+}
+
+/* Everything of ours on the card, by the names the card gave. */
+typedef struct
+{
+    unsigned trail;          /* the programs */
+    unsigned star;
+    unsigned haze;
+    unsigned sky;
+    unsigned shrink;
+    unsigned blur;
+    unsigned finish;
+    unsigned nothing;        /* a list of corners with nothing in it */
+    unsigned shape_at;       /* the signs */
+} Gpu;
+
+/* The signs as a texture: a row of SPOTS places to each, four numbers to
+ * a place, of which two are used. */
+unsigned new_signs(void)
+{
+    const size_t row = SPOTS * 4;
+    float *numbers = need(SIGNS * row * sizeof(float));
+    unsigned t = new_texture(SPOTS, SIGNS, GL_RGBA32F, false);
+
+    defer free(numbers);
+    for (int which = 0; which < SIGNS; which++)
+    {
+        Place places[SPOTS];
+
+        place_sign(places, which);
+        for (size_t k = 0; k < len(places); k++)
+        {
+            numbers[which * row + k * 4] = (float)places[k].x;
+            numbers[which * row + k * 4 + 1] = (float)places[k].y;
+        }
+    }
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA32F, SPOTS, SIGNS, 0, GL_RGBA, GL_FLOAT,
+                 numbers);
+    return t;
+}
+
+Gpu new_gpu(void)
+{
+    Gpu g = { .shape_at = new_signs() };
+
+    glEnable(GL_PROGRAM_POINT_SIZE);
+    g.trail = program(SPARK_VERTEX, TRAIL_FRAGMENT);
+    g.star = program(SPARK_VERTEX, STAR_FRAGMENT);
+    g.haze = program(WHOLE_VERTEX, HAZE_FRAGMENT);
+    g.sky = program(WHOLE_VERTEX, SKY_FRAGMENT);
+    g.shrink = program(WHOLE_VERTEX, SHRINK_FRAGMENT);
+    g.blur = program(WHOLE_VERTEX, BLUR_FRAGMENT);
+    g.finish = program(WHOLE_VERTEX, FINISH_FRAGMENT);
+    g.nothing = new_list();
+    if (glGetError() != 0)
+        give_up("the card refused something while being set up");
+    return g;
+}
+
+void bind(int unit, unsigned texture)
+{
+    glActiveTexture(GL_TEXTURE0 + (unsigned)unit);
+    glBindTexture(GL_TEXTURE_2D, texture);
+}
+
+/* Draws into `to`, w by h, from now on. */
+void onto(unsigned to, int w, int h)
+{
+    glBindFramebuffer(GL_FRAMEBUFFER, to);
+    glViewport(0, 0, w, h);
+}
+
+/* The triangle that covers the whole picture. */
+void draw_whole(void)
+{
+    glDrawArrays(GL_TRIANGLES, 0, 3);
+}
+
+/* A program put to use, told the time and the camera. */
+void ready(unsigned p, const Camera *c, double t, int high)
+{
+    /* The clock for water and smoke goes round after an hour or so: the
+     * card's numbers are too short to count seconds for days. */
+    double round = t - floor(t / 4000.0) * 4000.0;
+    Hands h = hands(t);
+
+    glUseProgram(p);
+    give(p, "eye", c->eye.x, c->eye.y, c->eye.z, 0.0);
+    give(p, "right", c->right.x, c->right.y, c->right.z, 0.0);
+    give(p, "up", c->up.x, c->up.y, c->up.z, 0.0);
+    give(p, "ahead", c->ahead.x, c->ahead.y, c->ahead.z, 0.0);
+    give(p, "lens", c->across, c->down, c->shift, 0.0);
+    give(p, "clock", round, high, h.hour, h.minute);
+}
+
+/* A list of numbers, four at a time. */
+void give_list(unsigned p, const char *name, const float[] v)
+{
+    glUniform4fv(glGetUniformLocation(p, name), (int)(len(v) / 4), v.ptr);
+}
+
+/* One shell, its trails as lines or its stars as points, `share`
+ * hundredths of them; how many corners that was. */
+int draw_shell(const Shell *s, unsigned p, double t, bool trails, int share)
+{
+    int stars = s->stars * share / 100, count;
+
+    if (stars < 8)
+        stars = 8;
+    if (s->kind == CROSSETTE || s->kind == CRACKLE)
+        stars = stars / 4 * 4;
+    if (s->kind == SIGN)
+        stars = s->stars;
+    give(p, "burst", s->place.x, s->place.y, s->place.z, t - s->at);
+    give(p, "shell", s->kind, s->size, s->life, s->seed);
+    give(p, "tint", s->tint.x, s->tint.y, s->tint.z, stars);
+    give(p, "turned", s->turned.x, s->turned.y, s->turned.z, trails ? s->pieces : 0);
+    give(p, "motion", s->step, s->drag, s->fall, s->wind);
+    count = trails ? stars * s->pieces * 2 : stars;
+    glDrawArrays(trails ? GL_LINES : GL_POINTS, 0, count);
+    return count;
+}
+
+/* The same shell while it climbs: a few sparks one after another. */
+int draw_rise(const Shell *s, unsigned p, double t)
+{
+    const int stars = 5, pieces = 26, count = stars * pieces * 2;
+
+    give(p, "burst", s->from.x, s->from.y, s->from.z, t - s->at + s->rise);
+    give(p, "shell", RISING, s->place.y - s->from.y, s->rise, s->seed);
+    give(p, "tint", 1.0, 0.62, 0.25, stars);
+    give(p, "turned", 1.0, 0.45, 0.14, pieces);
+    give(p, "motion", 0.022, 1.0, 0.0, s->place.x - s->from.x);
+    glDrawArrays(GL_LINES, 0, count);
+    return count;
+}
+
+/* One shader run over every pixel of a target w by h, reading `from`. */
+void pass(unsigned p, unsigned from, unsigned to, int w, int h, double reach_x,
+          double reach_y, double weak)
+{
+    onto(to, w, h);
+    glUseProgram(p);
+    give(p, "reach", reach_x, reach_y, weak, 0.0);
+    give_unit(p, "from", 0);
+    bind(0, from);
+    draw_whole();
+}
+
+/* The shells that light the smoke most, and the thickest smoke: numbers
+ * for the card, four to each light, its colour and each cloud. */
+typedef struct
+{
+    float at[LIGHTS * 4], of[LIGHTS * 4];
+    float puffs[PUFFS * 4];
+    P3 glare;                /* the light of all of them */
+} Lit;
+
+/* The first of the smallest. */
+size_t weakest(const double[] v)
+{
+    size_t w = 0;
+
+    for (size_t i = 1; i < len(v); i++)
+        if (v[i] < v[w])
+            w = i;
+    return w;
+}
+
+/* Four numbers put into a list as its i-th. */
+void set4(float[] v, size_t i, double a, double b, double c, double d)
+{
+    v[i * 4] = (float)a;
+    v[i * 4 + 1] = (float)b;
+    v[i * 4 + 2] = (float)c;
+    v[i * 4 + 3] = (float)d;
+}
+
+Lit lit(const Shell[] shells, double t)
+{
+    Lit out = { 0 };
+    double best[LIGHTS] = { 0 }, thick[PUFFS] = { 0 };
+
+    /* A size of nothing would be divided by. */
+    for (size_t i = 0; i < LIGHTS; i++)
+        out.at[i * 4 + 3] = 1.0f;
+    for (size_t i = 0; i < PUFFS; i++)
+        out.puffs[i * 4 + 2] = 1.0f;
+    for (size_t i = 0; i < len(shells); i++)
+    {
+        const Shell *s = &shells[i];
+        P3 at = s->place;
+        double age = t - s->at;
+        double m = smoke(s, age);
+        Light b = shine(s, age);
+        size_t w;
+
+        if (b.all > 0.0)
+        {
+            P3 c = times(plus(times(s->tint, 0.75), p3(0.12, 0.11, 0.10)), b.all);
+
+            out.glare = plus(out.glare, c);
+            /* In place of the weakest there is, if this is stronger. */
+            w = weakest(best);
+            if (b.all > best[w])
+            {
+                best[w] = b.all;
+                set4(out.at, w, at.x, at.y, at.z, s->size);
+                set4(out.of, w, c.x, c.y, c.z, b.flash);
+            }
+        }
+        w = weakest(thick);
+        if (m > thick[w])
+        {
+            thick[w] = m;
+            set4(out.puffs, w, at.x + age * 3.4, at.y - age * 0.8,
+                 s->size * (0.75 + age * 0.045), m);
+        }
+    }
+    return out;
+}
+
+/* The picture at time `t` drawn into `target` (0 is the window), with
+ * `share` hundredths of the stars. */
+void paint(const Gpu *g, const Plates *p, const Shell[] shells, unsigned target, double t,
+           double fade, int share)
+{
+    Camera c = camera_at(t, (double)p->out_w / p->out_h);
+    Lit l = lit(shells, t);
+    /* Many at once dazzle: the town is lit less by each. */
+    double less = 1.0 / (1.0 + 0.10 * (l.glare.x + l.glare.y + l.glare.z));
+    /* The glow, a quarter the size, and the wide glow, a sixteenth. */
+    int qw = p->w / 4, qh = p->h / 4;
+    int ew = p->w / 16, eh = p->h / 16;
+    double qx = 1.0 / qw, qy = 1.0 / qh;
+    double ex = 1.0 / ew, ey = 1.0 / eh;
+
+    glDisable(GL_BLEND);
+    glBindVertexArray(g->nothing);
+    onto(p->haze_to, qw, qh);
+    ready(g->haze, &c, t, p->h);
+    give_list(g->haze, "light_at", l.at);
+    give_list(g->haze, "light_of", l.of);
+    give_list(g->haze, "puff_at", l.puffs);
+    draw_whole();
+
+    onto(p->scene_to, p->w, p->h);
+    ready(g->sky, &c, t, p->h);
+    give(g->sky, "glare", l.glare.x * less, l.glare.y * less, l.glare.z * less, 0.0);
+    give_unit(g->sky, "haze", 0);
+    bind(0, p->haze);
+    draw_whole();
+
+    /* The shells only add light: first all trails, then all stars. */
+    glEnable(GL_BLEND);
+    glEnable(GL_LINE_SMOOTH);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+    bind(0, g->shape_at);
+    for (int round = 0; round < 2; round++)
+    {
+        bool trails = round == 0;
+        unsigned use = trails ? g->trail : g->star;
+
+        ready(use, &c, t, p->h);
+        give_unit(use, "shape_at", 0);
+        for (size_t i = 0; i < len(shells); i++)
+        {
+            const Shell *s = &shells[i];
+
+            if (t >= s->at && t < ends(s))
+                draw_shell(s, use, t, trails, share);
+            if (trails && s->rise > 0.0 && t >= s->at - s->rise && t < s->at + 0.5)
+                draw_rise(s, use, t);
+        }
+    }
+    glDisable(GL_BLEND);
+
+    pass(g->shrink, p->scene, p->glow_to[0], qw, qh, qx * 0.25, qy * 0.25, 0.02);
+    pass(g->blur, p->glow[0], p->glow_to[1], qw, qh, qx, 0.0, 0.0);
+    pass(g->blur, p->glow[1], p->glow_to[0], qw, qh, 0.0, qy, 0.0);
+    pass(g->shrink, p->glow[0], p->wide_to[0], ew, eh, qx, qy, 0.0);
+    pass(g->blur, p->wide[0], p->wide_to[1], ew, eh, ex, 0.0, 0.0);
+    pass(g->blur, p->wide[1], p->wide_to[0], ew, eh, 0.0, ey, 0.0);
+
+    onto(target, p->out_w, p->out_h);
+    ready(g->finish, &c, t, p->h);
+    give(g->finish, "fade", fade, 0.0, 0.0, 0.0);
+    give_unit(g->finish, "scene", 0);
+    give_unit(g->finish, "glow", 1);
+    give_unit(g->finish, "wide_glow", 2);
+    bind(2, p->wide[0]);
+    bind(1, p->glow[0]);
+    bind(0, p->scene);
+    draw_whole();
+}
+
+/* Waits until the card has done all it was asked, asleep: OpenGL's own
+ * call for this keeps a processor spinning with some drivers. */
+void settle(void)
+{
+    void *fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+
+    if (!fence)
+        return;
+    while (glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 0)
+           == GL_TIMEOUT_EXPIRED)
+        usleep(1000);
+    glDeleteSync(fence);
+}
+
+/* A picture fetched back from `target`, w by h, top row first, a pixel
+ * as 0xFFRRGGBB.  It is memory from malloc: free its `ptr`. */
+unsigned[] fetch(unsigned target, int w, int h)
+{
+    size_t wide = (size_t)w, high = (size_t)h;
+    char *bytes = malloc(wide * high * 4);
+    unsigned *px = malloc(wide * high * sizeof(unsigned));
+
+    if (!bytes || !px)
+        give_up("no memory for a picture of %d by %d", w, h);
+    defer free(bytes);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, target);
+    glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+    for (size_t y = 0; y < high; y++)
+    {
+        /* The card's first row is the bottom one. */
+        const char *row = bytes + (high - 1 - y) * wide * 4;
+
+        for (size_t x = 0; x < wide; x++)
+            px[y * wide + x] = 0xFF000000 | (unsigned)row[x * 4] << 16
+                | (unsigned)row[x * 4 + 1] << 8 | row[x * 4 + 2];
+    }
+    return px[0..wide * high];
+}
+
+/* A picture saved as a binary PPM file: a short text header, then red,
+ * green and blue for each pixel.  If that fails, errno says why. */
+bool save(const char *path, const unsigned[] px, size_t w)
+{
+    FILE *f = fopen(path, "wb");
+    char *out = malloc(len(px) * 3);
+    bool fine;
+
+    defer free(out);
+    if (!f || !out)
+    {
+        if (f)
+            fclose(f);
+        return false;
+    }
+    for (size_t i = 0; i < len(px); i++)
+    {
+        out[i * 3] = (char)(px[i] >> 16);
+        out[i * 3 + 1] = (char)(px[i] >> 8);
+        out[i * 3 + 2] = (char)px[i];
+    }
+    fprintf(f, "P6\n%lu %lu\n255\n", w, len(px) / w);
+    fine = fwrite(out, 3, len(px), f) == len(px);
+    return fclose(f) == 0 && fine;
+}
+
+/* ------------------------------------------------------------- the program */
+
+typedef enum { LEAVE, KEY, MOVED, CLICK, OTHER } What;
+
+typedef struct
+{
+    What what;
+    int key;                 /* of a KEY */
+    int x, y;                /* of a CLICK */
+} Input;
+
+int read_int(const char[] e, size_t at)
+{
+    int n;
+
+    memcpy(&n, e[at..at + sizeof n].ptr, sizeof n);
+    return n;
+}
+
+/* What an SDL_Event's bytes say: its kind in the first four; for a key,
+ * whether it is only being held down at byte 13 and its code at byte 20;
+ * for a button of the mouse, where it was at bytes 20 and 24. */
+Input decode(const char[] e)
+{
+    Input in = { .what = OTHER };
+
+    switch (read_int(e, 0))
+    {
+    case SDL_QUIT:
+        in.what = LEAVE;
+        break;
+    case SDL_KEYDOWN:
+        if (e[13] == 0)
+            in = (Input){ .what = KEY, .key = read_int(e, 20) };
+        break;
+    case SDL_MOUSEMOTION:
+        in.what = MOVED;
+        break;
+    case SDL_MOUSEBUTTONDOWN:
+        in = (Input){ .what = CLICK, .x = read_int(e, 20), .y = read_int(e, 24) };
+        break;
+    }
+    return in;
+}
+
+/* The next thing that happened to the window, if anything did. */
+bool next_input(Input *in)
+{
+    char e[EVENT_BYTES] = { 0 };
+
+    if (!SDL_PollEvent(e))
+        return false;
+    *in = decode(e);
+    return true;
+}
+
+/* The number that `text` is, or `otherwise` if there is no text or it is
+ * no number. */
+double number(const char *text, double otherwise)
+{
+    char *end;
+    double n;
+
+    if (!text)
+        return otherwise;
+    n = strtod(text, &end);
+    return end == text || *end ? otherwise : n;
+}
+
+/* Whether the last pictures came too slowly, `ns` for `n` of them, for a
+ * screen that shows sixty a second: more than a quarter late on average. */
+bool too_slow(unsigned long ns, unsigned long n)
+{
+    return n > 0 && ns / n > 20800000;
+}
+
+/* Nanoseconds on a clock that only goes forward. */
+unsigned long now(void)
+{
+    struct timespec t;
+
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (unsigned long)t.tv_sec * 1000000000 + (unsigned long)t.tv_nsec;
+}
+
+/* The picture comes out of the dark at the start of a show and goes back
+ * at its end; with the real midnight there is no end. */
+double curtain(double t, double since_start, bool real)
+{
+    double open = clamp(since_start / 2.5, 0.0, 1.0);
+
+    if (real)
+        return open;
+    return fmin(open, fmin(clamp((t + BEFORE) / 2.5, 0.0, 1.0),
+                           clamp((AFTER - t) / 3.0, 0.0, 1.0)));
+}
+
+/* `./fireworks shot`: the show run without pictures to `t` seconds after
+ * its start, and the picture then saved. */
+void shot(double t, const char *path, int w, int h)
+{
+    Card card = open_card(true, false);
+    Gpu g = new_gpu();
+    Plates p = new_plates(w, h, QUALITIES[0]);
+    unsigned done_to = new_target(new_texture(w, h, GL_RGBA8, false));
+    Sky sky = new_sky(1, next_new_year(time(NULL)).year, false, -BEFORE);
+    double at = advance(&sky, t - BEFORE);
+    unsigned[] px;
+
+    defer shut(card);
+    defer free(sky.shells.at);
+    paint(&g, &p, all(&sky.shells), done_to, at, 1.0, 100);
+    px = fetch(done_to, w, h);
+    defer free(px.ptr);
+    if (!save(path, px, (size_t)w))
+        give_up("%s: %s", path, strerror(errno));
+}
+
+/* `./fireworks film SECONDS`: the show from its beginning, sixty pictures
+ * to the second however long each takes to draw, for a program that makes
+ * video of them.  They go to standard output, 1920 by 1080, four bytes to
+ * a pixel, red first, the bottom row first; film.sh says the rest. */
+void film(double seconds)
+{
+    const size_t size = 1920 * 1080 * 4;
+    Card card;
+    Gpu g;
+    Plates p;
+    Sky sky;
+    unsigned done_to;
+    char *bytes;
+
+    /* a terminal would only be upset by pictures */
+    if (isatty(1))
+        give_up("film writes pictures for another program to read: "
+                "see film.sh");
+    card = open_card(true, false);
+    defer shut(card);
+    g = new_gpu();
+    sky = new_sky(1, next_new_year(time(NULL)).year, false, -BEFORE);
+    defer free(sky.shells.at);
+    p = new_plates(1920, 1080, QUALITIES[0]);
+    done_to = new_target(new_texture(1920, 1080, GL_RGBA8, false));
+    bytes = need(size);
+    defer free(bytes);
+    for (size_t n = 0; n < (size_t)floor(seconds * 60.0); n++)
+    {
+        double t = n / 60.0;
+        double at = advance(&sky, t - BEFORE);
+        size_t sent = 0;
+
+        paint(&g, &p, all(&sky.shells), done_to, at, curtain(at, t, false), 100);
+        glBindFramebuffer(GL_READ_FRAMEBUFFER, done_to);
+        glReadPixels(0, 0, 1920, 1080, GL_RGBA, GL_UNSIGNED_BYTE, bytes);
+        while (sent < size)
+        {
+            ptrdiff_t wrote = write(1, bytes + sent, size - sent);
+
+            if (wrote <= 0)
+                give_up("the pictures are no longer being read");
+            sent += (size_t)wrote;
+        }
+    }
+}
+
+unsigned brightness(unsigned p)
+{
+    return (p >> 16 & 255) + (p >> 8 & 255) + (p & 255);
+}
+
+const char *text(const char *s)
+{
+    return s ? s : "";
+}
+
+/* One sign alone, held in the sky: the figure 7, a second old.  Whether
+ * its places light up where the camera's sums in RinkaC say and nowhere
+ * else, and whether the water gives light back. */
+bool check_sign(const Gpu *g, unsigned done_to)
+{
+    const int w = 1920, h = 1080;
+    const Shell one[] = {
+        sign(30.0, 7, 0.0, 185.0, 62.0, 6.0, p3(1.0, 0.7, 0.3), 420),
+    };
+    /* By a second the stars have flown all but e to the -5 of the way. */
+    const double far = 62.0 * (1.0 - exp(-5.0));
+    Plates p = new_plates(w, h, QUALITIES[0]);
+    Camera c = camera_at(31.0, (double)w / h);
+    P3 a = see(&c, p3(-75.0, 260.0, -AWAY), w, h);     /* corners about the sign */
+    P3 b = see(&c, p3(75.0, 110.0, -AWAY), w, h);
+    Place places[SPOTS];
+    unsigned[] dark;
+    unsigned[] shown;
+    size_t right = 0, stray = 0;
+    unsigned long water_dark = 0, water_lit = 0;
+
+    defer free_plates(&p);
+    paint(g, &p, one[..0], done_to, 31.0, 1.0, 100);
+    dark = fetch(done_to, w, h);
+    defer free(dark.ptr);
+    paint(g, &p, one, done_to, 31.0, 1.0, 100);
+    shown = fetch(done_to, w, h);
+    defer free(shown.ptr);
+    place_sign(places, 7);
+    for (size_t k = 0; k < len(places); k++)
+    {
+        P3 s = see(&c, p3(places[k].x * far, 185.0 + places[k].y * far, -AWAY), w, h);
+        size_t at = (size_t)s.y * (size_t)w + (size_t)s.x;
+
+        right += brightness(shown[at]) > brightness(dark[at]) + 150;
+    }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+        {
+            unsigned before = brightness(dark[y * w + x]);
+            unsigned after = brightness(shown[y * w + x]);
+            bool inside = x > a.x && x < b.x && y > a.y && y < b.y;
+
+            stray += !inside && y < 700 && after > before + 150;
+            if (y > 860)
+            {
+                water_dark += before;
+                water_lit += after;
+            }
+        }
+    printf("a sign: %lu of its %d places alight, %lu bright pixels astray; "
+           "the water %.2f times as bright under it\n", right, SPOTS, stray,
+           (double)water_lit / water_dark);
+    return right >= SPOTS * 95 / 100 && stray == 0
+        && water_lit > water_dark + water_dark / 50;
+}
+
+/* How long the busiest moments of the show take at each quality. */
+void time_show(const Gpu *g, unsigned done_to)
+{
+    double moments[] = { -60.0, 1.5, 60.0, 0.0 };
+    const char *const names[] = { "opening", "midnight", "gold", "busiest" };
+    Sky sky = new_sky(1, 2027, false, -BEFORE);
+    const Shell[] shells;
+    int most = 0;
+
+    defer free(sky.shells.at);
+    advance(&sky, -BEFORE);
+    shells = all(&sky.shells);
+    /* The busiest second of the show by its corners. */
+    for (int k = 0; k < 179; k++)
+    {
+        double t = k - BEFORE;
+        int corners = 0;
+
+        for (size_t i = 0; i < len(shells); i++)
+            if (t >= shells[i].at && t < ends(&shells[i]))
+                corners += shells[i].stars * (shells[i].pieces * 2 + 1);
+        if (corners > most)
+        {
+            most = corners;
+            moments[3] = t;
+        }
+    }
+    printf("the busiest second is %.0f after midnight, with %d corners\n", moments[3],
+           most);
+    for (size_t i = 0; i < len(QUALITIES); i++)
+    {
+        Quality q = QUALITIES[i];
+        Plates p = new_plates(1920, 1080, q);
+
+        printf("%3d%% of the size, %3d%% of the stars:", q.size, q.stars);
+        for (size_t k = 0; k < len(moments); k++)
+        {
+            unsigned long began;
+
+            paint(g, &p, shells, done_to, moments[k], 1.0, q.stars);
+            settle();
+            began = now();
+            for (int n = 0; n < 30; n++)
+                paint(g, &p, shells, done_to, moments[k] + n / 60.0, 1.0, q.stars);
+            settle();
+            printf("  %s %.1f ms", names[k], (now() - began) / 3.0e7);
+        }
+        printf("\n");
+        free_plates(&p);
+    }
+}
+
+/* `./fireworks check`: the card asked for pictures nobody sees. */
+bool check(void)
+{
+    Card card = open_card(true, false);
+    Gpu g = new_gpu();
+    unsigned done_to = new_target(new_texture(1920, 1080, GL_RGBA8, false));
+    bool good;
+    unsigned e;
+
+    defer shut(card);
+    settle();
+    /* what the card calls itself and its OpenGL */
+    printf("card: %s, OpenGL %s\n", text(glGetString(GL_RENDERER)),
+           text(glGetString(GL_VERSION)));
+    good = check_sign(&g, done_to);
+    time_show(&g, done_to);
+    e = glGetError();
+    if (e != 0)
+    {
+        printf("the card reported error 0x%x\n", e);
+        good = false;
+    }
+    printf("%s\n", good ? "all agreed" : "SOMETHING DID NOT AGREE");
+    return good;
+}
+
+typedef struct
+{
+    int w, h;
+} Size;
+
+/* The size of what is drawn in the window. */
+Size size_of(const Card *c)
+{
+    Size s = { 0, 0 };
+
+    SDL_GL_GetDrawableSize(c->window, &s.w, &s.h);
+    if (s.w < 16)
+        s.w = 16;
+    if (s.h < 16)
+        s.h = 16;
+    return s;
+}
+
+/* The size the mouse is measured in. */
+Size span_of(const Card *c)
+{
+    Size s = { 0, 0 };
+
+    SDL_GetWindowSize(c->window, &s.w, &s.h);
+    if (s.w < 1)
+        s.w = 1;
+    if (s.h < 1)
+        s.h = 1;
+    return s;
+}
+
+/* A shell of the watcher's own, to break at `at` soon after `t`. */
+void fire(Sky *s, double t, P3 at)
+{
+    double size = between(&s->dice, 55.0, 85.0);
+    Shell made = any(&s->dice, t + 1.15, clamp(at.x, -330.0, 330.0),
+                     clamp(at.y, 40.0, 330.0), size);
+
+    made.rise = 1.15;
+    add(&s->shells, made);
+}
+
+int main(int argc, char **argv)
+{
+    bool full = true, real = false, paused = false, leaving = false;
+    NewYear next;
+    Card card;
+    Gpu g;
+    Size size;
+    Plates plates;
+    Sky sky;
+    size_t level = 0;
+    double t = -BEFORE, watched = 0.0;
+    double pointer = 0.0;                     /* seconds the pointer is still shown */
+    unsigned long last;
+    unsigned long slow_ns = 0, slow_n = 0;    /* how long the last pictures took, and
+                                               * how many */
+    unsigned long settling = 30;              /* pictures not counted, after a change */
+
+    if (argc > 1)
+    {
+        const char *word = argv[1];
+
+        if (strcmp(word, "check") == 0)
+            return check() ? 0 : 1;
+        if (strcmp(word, "shot") == 0 && argc > 3)
+        {
+            shot(clamp(number(argv[2], 77.0), 0.0, 1000.0), argv[3],
+                 (int)clamp(number(argc > 4 ? argv[4] : NULL, 1920.0), 64.0, 4096.0),
+                 (int)clamp(number(argc > 5 ? argv[5] : NULL, 1080.0), 64.0, 4096.0));
+            return 0;
+        }
+        if (strcmp(word, "film") == 0)
+        {
+            film(clamp(number(argc > 2 ? argv[2] : NULL, 179.0), 1.0, 3600.0));
+            return 0;
+        }
+        if (strcmp(word, "window") == 0)
+            full = false;
+        else if (strcmp(word, "midnight") == 0)
+            real = true;
+        else
+        {
+            fprintf(stderr, "usage: fireworks [window | midnight | check | shot SECONDS "
+                    "FILE.ppm [WIDTH HEIGHT] | film SECONDS]\n");
+            return 1;
+        }
+    }
+
+    next = next_new_year(time(NULL));
+    if (real)
+    {
+        long left = next.begins - time(NULL);
+
+        t = since(next);
+        printf("%d begins in %ld days, %ld hours, %ld minutes\n", next.year, left / 86400,
+               left / 3600 % 24, left / 60 % 60);
+    }
+
+    card = open_card(false, full);
+    defer shut(card);
+    SDL_ShowCursor(0);
+    g = new_gpu();
+    size = size_of(&card);
+    plates = new_plates(size.w, size.h, QUALITIES[level]);
+    sky = new_sky(now() | 1, next.year, real, t);
+    defer free(sky.shells.at);
+    last = now();
+    while (!leaving)
+    {
+        Input in;
+        unsigned long began, took;
+        double seconds;
+        bool again = false;
+
+        while (next_input(&in))
+        {
+            if (in.what == LEAVE)
+                leaving = true;
+            if (in.what == MOVED || in.what == CLICK)
+                pointer = 2.0;
+            if (in.what == CLICK)
+            {
+                Size span = span_of(&card);
+                Camera c = camera_at(t, (double)plates.out_w / plates.out_h);
+
+                fire(&sky, t, aim(&c, (double)in.x / span.w, (double)in.y / span.h));
+            }
+            if (in.what != KEY)
+                continue;
+            switch (in.key)
+            {
+            case KEY_ESC:
+            case KEY_Q:
+                leaving = true;
+                break;
+            case KEY_P:
+                paused = !paused && !real;
+                break;
+            case KEY_SPACE:
+                for (int k = 0; k < 5; k++)
+                {
+                    double x = (k - 2.0) * 95.0 + between(&sky.dice, -25.0, 25.0);
+                    double y = between(&sky.dice, 125.0, 235.0);
+
+                    fire(&sky, t, p3(x, y, 0.0));
+                }
+                break;
+            case KEY_N:
+                if (real)
+                    break;
+                /* From after midnight, by way of a new show. */
+                if (t > -12.0)
+                    advance(&sky, AFTER);
+                t = -12.0;
+                break;
+            case KEY_F:
+                full = !full;
+                SDL_SetWindowFullscreen(card.window,
+                                        full ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
+                break;
+            }
+        }
+        began = now();
+        took = began - last;
+        last = began;
+        seconds = fmin(took / 1.0e9, 0.1);
+        watched += seconds;
+        pointer -= seconds;
+        SDL_ShowCursor(pointer > 0.0 ? 1 : 0);
+        if (real)
+            t = since(next);
+        else if (!paused)
+            t += seconds;
+        t = advance(&sky, t);
+
+        /* Ninety pictures at a time: if they came late, ask less. */
+        if (settling > 0)
+            settling--;
+        else
+        {
+            slow_ns += took;
+            slow_n++;
+        }
+        if (slow_n >= 90)
+        {
+            if (too_slow(slow_ns, slow_n) && level + 1 < len(QUALITIES))
+            {
+                level++;
+                again = true;
+            }
+            slow_ns = 0;
+            slow_n = 0;
+        }
+        size = size_of(&card);
+        if (size.w != plates.out_w || size.h != plates.out_h)
+            again = true;
+        if (again)
+        {
+            free_plates(&plates);
+            plates = new_plates(size.w, size.h, QUALITIES[level]);
+            settling = 30;
+            slow_ns = 0;
+            slow_n = 0;
+        }
+
+        paint(&g, &plates, all(&sky.shells), 0, t, curtain(t, watched, real),
+              QUALITIES[level].stars);
+        SDL_GL_SwapWindow(card.window);
+    }
+    printf("%d by %d, at the end %d%% of the size and %d%% of the stars\n",
+           plates.out_w, plates.out_h, QUALITIES[level].size, QUALITIES[level].stars);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ tests */
+
+unittest "the countdown is ten numbers, one to each second, and the year is written after midnight"
+{
+    const int year[] = { 2, 0, 2, 7 };
+    Dice dice = { 7 };
+    Shells v = { 0 };
+    double last = -1000.0;
+
+    programme(&v, &dice, 2027);
+    for (int k = 1; k <= 10; k++)
+    {
+        int seen[2] = { -1, -1 };
+        size_t n = 0;
+
+        for (size_t i = 0; i < v.count; i++)
+            if (v.at[i].kind == SIGN && v.at[i].at == -k)
+                seen[n++] = (int)v.at[i].seed;
+        if (k == 10)
+            assert(n == 2 && seen[0] == 1 && seen[1] == 0);
+        else
+            assert(n == 1 && seen[0] == k);
+    }
+    /* The figures from left to right. */
+    for (size_t k = 0; k < len(year); k++)
+    {
+        double next = 1000.0;
+        int which = -1;
+
+        for (size_t i = 0; i < v.count; i++)
+        {
+            const Shell *s = &v.at[i];
+
+            if (s->kind == SIGN && s->at > 0.0 && s->at < 6.0 && s->place.x > last
+                && s->place.x < next)
+            {
+                next = s->place.x;
+                which = (int)s->seed;
+            }
+        }
+        assert(which == year[k]);
+        last = next;
+    }
+    free(v.at);
+}
+
+unittest "no shell but the numbers bursts in the last seconds, every one is over the water, and all are out at the end"
+{
+    for (unsigned long seed = 1; seed < 40; seed++)
+    {
+        Dice dice = { seed * 7919 };
+        Shells v = { 0 };
+
+        programme(&v, &dice, 2027);
+        assert(v.count > 200 && v.count < 500);
+        for (size_t i = 0; i < v.count; i++)
+        {
+            const Shell *s = &v.at[i];
+
+            assert(s->at - s->rise > -BEFORE && ends(s) < AFTER - 3.0);
+            if (s->at > -11.0 && s->at < 0.0)
+                assert(s->kind == SIGN || s->kind == MINE);
+            assert(fabs(s->place.x) < 260.0 && s->place.y >= 3.0 && s->place.y < 260.0);
+            assert(fabs(s->from.x) <= 200.0 && s->stars > 0 && s->pieces > 0);
+        }
+        free(v.at);
+    }
+}
+
+/* How many signs there are among the shells. */
+size_t signs_in(const Shell[] shells)
+{
+    size_t n = 0;
+
+    for (size_t i = 0; i < len(shells); i++)
+        n += shells[i].kind == SIGN;
+    return n;
+}
+
+unittest "the show starts again when it is over, and with the real midnight it goes on quietly"
+{
+    Sky s = new_sky(5, 2027, false, -BEFORE);
+    Sky r = new_sky(5, 2027, true, -800000.0);
+    Sky q = new_sky(5, 2027, true, -200.0);
+    size_t fives = 0;
+    double t = advance(&s, -BEFORE);
+
+    assert(t == -BEFORE && s.shells.count > 200);
+    t = advance(&s, 50.0);
+    assert(t == 50.0 && s.shells.count < 250);
+    t = advance(&s, AFTER + 0.01);
+    assert(fabs(t + BEFORE - 0.01) < 1.0e-9 && s.shells.count > 200);
+    for (size_t i = 0; i < s.shells.count; i++)
+        assert(s.shells.at[i].at > t);
+
+    /* Nine days before: a few shells at a time, until the show comes. */
+    for (int k = 0; k < 600; k++)
+    {
+        t = advance(&r, -800000.0 + k);
+        assert(r.shells.count < 60 && r.filled > t);
+        assert(signs_in(all(&r.shells)) == 0);
+    }
+    for (int k = 0; k < 600; k++)
+    {
+        t = advance(&q, -200.0 + k);
+        assert(t == -200.0 + k);
+        if (t == -6.0)
+            for (size_t i = 0; i < q.shells.count; i++)
+                fives += q.shells.at[i].kind == SIGN && q.shells.at[i].at == -5.0;
+        if (t > AFTER + 60.0)
+            assert(signs_in(all(&q.shells)) == 0);
+    }
+    assert(fives == 1);
+    free(s.shells.at);
+    free(r.shells.at);
+    free(q.shells.at);
+}
+
+unittest "the new year begins at a midnight, less than 366 days on"
+{
+    const time_t moments[] = { 1767225599, 1767225600, 1782871200, 1797933058, 1830297600 };
+
+    for (size_t i = 0; i < len(moments); i++)
+    {
+        NewYear next = next_new_year(moments[i]);
+        /* The moment before it is in the year before. */
+        NewYear before = next_new_year(next.begins - 1);
+        NewYear after = next_new_year(next.begins);
+
+        assert(next.begins >= moments[i] && next.begins - moments[i] <= 366 * 86400);
+        assert(before.begins == next.begins && before.year == next.year
+               && after.year == next.year + 1);
+        /* Every zone is a whole number of quarter hours from Greenwich. */
+        assert(next.begins % 900 == 0);
+    }
+}
+
+unittest "the clock's hands meet at midnight and stand at a quarter to three when it is"
+{
+    Hands h = hands(0.0);
+
+    assert(h.hour == 0.0 && h.minute == 0.0);
+    h = hands(-60.0);
+    assert(fabs(h.minute - 2.0 * PI * 59.0 / 60.0) < 1.0e-9 && h.hour > 2.0 * PI * 0.99);
+    h = hands(2.75 * 3600.0);
+    assert(fabs(h.hour - 2.0 * PI * 2.75 / 12.0) < 1.0e-9
+           && fabs(h.minute - 1.5 * PI) < 1.0e-9);
+}
+
+unittest "a sign's places lie evenly along its lines and fill its size"
+{
+    for (int which = 0; which < SIGNS; which++)
+    {
+        Strokes lines = sign_lines(which);
+        Place p[SPOTS];
+        double wide = 0.0, tall = 0.0, across, usual;
+        size_t gaps = 0;
+
+        assert(lines.count > 2);
+        free(lines.at);
+        place_sign(p, which);
+        usual = length((Stroke){ p[0], p[1] });
+        for (size_t k = 0; k < len(p); k++)
+        {
+            wide = fmax(wide, fabs(p[k].x));
+            tall = fmax(tall, fabs(p[k].y));
+            if (k > 0)
+                gaps += length((Stroke){ p[k - 1], p[k] }) > usual * 1.01;
+        }
+        assert(gaps < 40);
+        across = which == GREETING ? wide : tall;
+        assert(across > 0.97 && across <= 1.0 + 1.0e-9);
+    }
+}
+
+unittest "a click is aimed where the camera sees it, and all the show is in the picture"
+{
+    const double shapes[] = { 16.0 / 9.0, 2.4, 4.0 / 3.0, 1.0 };
+
+    for (int n = 0; n < 300; n++)
+        for (size_t k = 0; k < len(shapes); k++)
+        {
+            double w = 1000.0 * shapes[k];
+            Camera c = camera_at(-75.0 + n * 0.6, shapes[k]);
+            P3 p = aim(&c, 0.3, 0.2);
+            P3 s = see(&c, p, w, 1000.0);
+
+            assert(fabs(p.z + AWAY) < 1.0e-6);
+            assert(fabs(s.x - 0.3 * w) < 1.0e-6 && fabs(s.y - 200.0) < 1.0e-6);
+            assert(fabs(dot(c.right, c.up)) < 1.0e-9 && fabs(dot(c.up, c.ahead)) < 1.0e-9
+                   && c.up.y > 0.9);
+            /* The greeting from end to end, the highest sign, and the
+             * barges. */
+            for (int side = -1; side <= 1; side += 2)
+            {
+                double x = 235.0 * side;
+                P3 e = see(&c, p3(x, 251.0, -AWAY), w, 1000.0);
+                P3 b = see(&c, p3(x * 0.9, 0.0, -AWAY), w, 1000.0);
+
+                assert(e.x > 0.0 && e.x < w && e.y > 0.0);
+                assert(b.x > 0.0 && b.x < w && b.y < 950.0);
+            }
+        }
+}
+
+unittest "the strongest lights are the ones kept"
+{
+    Dice dice = { 3 };
+    Shell some[40];
+    Lit l, none;
+
+    for (int k = 0; k < 40; k++)
+    {
+        some[k] = shell(&dice, BALL, 0.0, k, 150.0, 60.0);
+        some[k].power = 0.01 * (k * 17 % 40 + 1);
+    }
+    l = lit(some, 0.5);
+    for (size_t i = 0; i < LIGHTS; i++)
+    {
+        assert((int)l.at[i * 4] * 17 % 40 >= 28);
+        for (size_t j = 0; j < i; j++)
+            assert(l.at[j * 4] != l.at[i * 4]);
+    }
+    none = lit(some, 100.0);
+    for (size_t i = 0; i < LIGHTS; i++)
+        assert(none.of[i * 4] == 0.0 && none.at[i * 4 + 3] == 1.0);
+}
+
+unittest "a key counts once however long it is held, and a click says where"
+{
+    char e[EVENT_BYTES] = { 0 };
+    Input in;
+
+    e[1] = 3;
+    e[20] = 32;
+    in = decode(e);
+    assert(in.what == KEY && in.key == KEY_SPACE);
+    e[13] = 1;
+    assert(decode(e).what == OTHER);
+    e[0] = 1;
+    e[1] = 4;
+    e[21] = 1;
+    e[24] = 7;
+    in = decode(e);
+    assert(in.what == CLICK && in.x == 288 && in.y == 7);
+}
+
+unittest "the qualities ask less and less, and the curtain opens and closes"
+{
+    for (size_t i = 1; i < len(QUALITIES); i++)
+        assert(QUALITIES[i].size < QUALITIES[i - 1].size
+               && QUALITIES[i].stars < QUALITIES[i - 1].stars);
+    assert(!too_slow((unsigned long)16666667 * 90, 90)
+           && too_slow((unsigned long)33333333 * 90, 90)
+           && !too_slow(0, 0));
+    assert(curtain(0.0, 60.0, false) == 1.0 && curtain(AFTER, 60.0, false) == 0.0
+           && curtain(-BEFORE, 60.0, false) == 0.0);
+    assert(curtain(AFTER, 60.0, true) == 1.0 && curtain(-9000.0, 0.0, true) == 0.0);
+}
+
+unittest "every shader begins with its version and ends whole"
+{
+    const char *const[] every[] = {
+        WHOLE_VERTEX, SPARK_VERTEX, TRAIL_FRAGMENT, STAR_FRAGMENT, HAZE_FRAGMENT,
+        SKY_FRAGMENT, SHRINK_FRAGMENT, BLUR_FRAGMENT, FINISH_FRAGMENT,
+    };
+
+    for (size_t i = 0; i < len(every); i++)
+    {
+        const char *const[] pieces = every[i];
+        const char *last = pieces[len(pieces) - 1];
+
+        assert(strncmp(pieces[0], "#version 330 core\n", 18) == 0);
+        assert(strlen(last) >= 2 && strcmp(last + strlen(last) - 2, "}\n") == 0);
+    }
+}

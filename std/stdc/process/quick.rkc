@@ -1,0 +1,28 @@
+/* std::stdc::process::quick - ending a program without its atexit functions */
+import std;
+import std::runtime::locks;
+
+void (*at_quick[32])(void);
+int nquick;
+Monitor quitting;             /* for both */
+
+/* Have quick_exit call f.  C promises room for 32. */
+export extern int at_quick_exit(void (*f)(void))
+{
+    enter(&quitting);
+    defer leave(&quitting);
+    if (nquick == len(at_quick))
+        return -1;
+    at_quick[nquick++] = f;
+    return 0;
+}
+
+/* Call the functions of at_quick_exit, the last one first, and end.  Those of
+ * atexit are not called, and streams are not flushed. */
+export extern noreturn void quick_exit(int status)
+{
+    enter(&quitting);         /* for ever: this thread ends the program */
+    while (nquick > 0)
+        (*at_quick[--nquick])();
+    _Exit(status);
+}

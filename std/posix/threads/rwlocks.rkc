@@ -1,0 +1,126 @@
+/* std::posix::threads::rwlocks - one thread that writes, or many that read
+ *
+ * A thread that reads gets in whenever nobody writes, also while another one
+ * waits to write: so it may lock again what it has locked to read. */
+import std;
+import std::runtime::locks;
+
+/* As large as that of the C library.  `state` is how many threads read, or
+ * WRITER, and WAITERS with either if others may be asleep.  All of it is in
+ * one word: a thread that has given the lock back need not look at it again,
+ * as another one may have done away with it by then. */
+export typedef struct
+{
+    int state, spare;
+    void *writer;
+    unsigned long unused[5];
+} pthread_rwlock_t;
+export typedef struct { unsigned long unused; } pthread_rwlockattr_t;
+
+const int WRITER = 1 << 30, WAITERS = 1 << 29;
+
+export extern int pthread_rwlock_init(pthread_rwlock_t *l,
+                                     const pthread_rwlockattr_t *attr)
+{
+    memset(l, 0, sizeof *l);
+    return 0;
+}
+export extern int pthread_rwlock_destroy(pthread_rwlock_t *l)
+{
+    return atomic_load(&l->state) ? EBUSY : 0;
+}
+
+export extern int pthread_rwlock_tryrdlock(pthread_rwlock_t *l)
+{
+    int state = atomic_load(&l->state);
+
+    do
+    {
+        if (state & WRITER)
+            return EBUSY;
+        if ((state & ~WAITERS) == WAITERS - 1)
+            return EAGAIN;
+    } while (!atomic_compare_exchange_strong(&l->state, &state, state + 1));
+    return 0;
+}
+
+export extern int pthread_rwlock_trywrlock(pthread_rwlock_t *l)
+{
+    int state = 0;
+
+    if (!atomic_compare_exchange_strong(&l->state, &state, WRITER))
+        return EBUSY;
+    atomic_store(&l->writer, this_thread());
+    return 0;
+}
+
+/* Take the lock with `take`, one of the two above, and wait while it is
+ * EBUSY, but not longer than until `end` unless that is NULL. */
+int wait_for(pthread_rwlock_t *l, int (*take)(pthread_rwlock_t *),
+            const struct timespec *end)
+{
+    int why, state, i = 0;
+
+    while ((why = take(l)) == EBUSY)
+    {
+        if (atomic_load(&l->writer) == this_thread())
+            return EDEADLK;
+        /* who has it often gives it back at once, see runtime::locks */
+        if (i++ < 64)
+        {
+            asm("pause");
+            continue;
+        }
+        state = atomic_load(&l->state);
+        if (state == 0 || (!(state & WAITERS)
+                           && !atomic_compare_exchange_strong(&l->state,
+                                                              &state,
+                                                              state | WAITERS)))
+            continue;
+        why = sleep_on(&l->state, state | WAITERS, end);
+        if (why == ETIMEDOUT || why == EINVAL)
+            return why;
+    }
+    return why;
+}
+
+/* Wait until nobody writes, and keep others from it. */
+export extern int pthread_rwlock_rdlock(pthread_rwlock_t *l)
+{
+    return wait_for(l, pthread_rwlock_tryrdlock, NULL);
+}
+/* Wait until nobody has the lock, and take it alone. */
+export extern int pthread_rwlock_wrlock(pthread_rwlock_t *l)
+{
+    return wait_for(l, pthread_rwlock_trywrlock, NULL);
+}
+
+/* The same, but return ETIMEDOUT at the time `end` of CLOCK_REALTIME. */
+export extern int pthread_rwlock_timedrdlock(pthread_rwlock_t *l,
+                                            const struct timespec *end)
+{
+    return wait_for(l, pthread_rwlock_tryrdlock, end);
+}
+export extern int pthread_rwlock_timedwrlock(pthread_rwlock_t *l,
+                                            const struct timespec *end)
+{
+    return wait_for(l, pthread_rwlock_trywrlock, end);
+}
+
+/* Give it back, after either. */
+export extern int pthread_rwlock_unlock(pthread_rwlock_t *l)
+{
+    int state = atomic_load(&l->state), left;
+
+    if (state & WRITER)
+        atomic_store(&l->writer, NULL);
+    do
+    {
+        if ((state & ~WAITERS) == 0)
+            return EPERM;
+        left = state & WRITER || (state & ~WAITERS) == 1 ? 0 : state - 1;
+    } while (!atomic_compare_exchange_strong(&l->state, &state, left));
+    if (left == 0 && state & WAITERS)
+        wake(&l->state, INT_MAX);
+    return 0;
+}

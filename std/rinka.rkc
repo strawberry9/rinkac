@@ -1,0 +1,20 @@
+/* std::rinka - what is RinkaC's own */
+export module core "rinka/core.rkc";
+export module limits "rinka/limits.rkc";
+export module atomics "rinka/atomics.rkc";
+export module memory "rinka/memory.rkc";
+export module text "rinka/text.rkc";
+export module io "rinka/io.rkc";
+export module numbers "rinka/numbers.rkc";
+export module vectors "rinka/vectors.rkc";
+export module collections "rinka/collections.rkc";
+
+export import std::rinka::core;
+export import std::rinka::limits;
+export import std::rinka::atomics;
+export import std::rinka::memory;
+export import std::rinka::text;
+export import std::rinka::io;
+export import std::rinka::numbers;
+export import std::rinka::vectors;
+export import std::rinka::collections;

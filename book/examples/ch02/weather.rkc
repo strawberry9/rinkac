@@ -1,0 +1,25 @@
+// Says something about a temperature, in whole degrees Celsius.
+import std;
+
+int main(void)
+{
+    int degrees = 0;
+
+    printf("Temperature: ");
+    if (scanf("%d", &degrees) != 1)
+    {
+        printf("That is not a number.\n");
+        return 1;
+    }
+    if (degrees <= 0)
+        printf("It is freezing.\n");
+    if (degrees > 0)
+        printf("It is not freezing.\n");
+    if (degrees >= 25)
+        printf("A day for the beach.\n");
+    if (degrees == 100)
+        printf("Water boils.\n");
+    if (degrees != 100)
+        printf("%v degrees to go until water boils.\n", 100 - degrees);
+    return 0;
+}

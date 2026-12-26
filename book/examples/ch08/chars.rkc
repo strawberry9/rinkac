@@ -1,0 +1,20 @@
+// Characters are numbers.
+import std;
+
+int main(void)
+{
+    const char *text = "Route 66, Exit 9b";
+    int letters = 0, value = 0;
+
+    printf("'A' is %d, 'a' is %d, '0' is %d\n", 'A', 'a', '0');
+    for (const char *p = text; *p; p++)
+    {
+        if (isalpha(*p))
+            letters++;
+        if (isdigit(*p))
+            value = value * 10 + (*p - '0');
+        printf("%c", toupper(*p));
+    }
+    printf("\n%v letters, and the digits read as %v\n", letters, value);
+    return 0;
+}

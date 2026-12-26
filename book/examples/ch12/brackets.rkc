@@ -1,0 +1,66 @@
+// Do the brackets of a text fit together?
+import std;
+
+typedef struct Item Item;
+struct Item
+{
+    char bracket;
+    Item *below;
+};
+
+void push(Item **top, char bracket)
+{
+    Item *item = need(sizeof *item);
+
+    item->bracket = bracket;
+    item->below = *top;
+    *top = item;
+}
+
+// The bracket on top, which is taken off; 0 if the stack is empty.
+char pop(Item **top)
+{
+    Item *item = *top;
+    char bracket;
+
+    if (!item)
+        return 0;
+    bracket = item->bracket;
+    *top = item->below;
+    free(item);
+    return bracket;
+}
+
+bool balanced(const char *text)
+{
+    Item *open = NULL;
+    bool good = true;
+
+    for (; *text && good; text++)
+    {
+        switch (*text)
+        {
+        case '(': push(&open, ')'); break;
+        case '[': push(&open, ']'); break;
+        case '{': push(&open, '}'); break;
+        case ')': case ']': case '}':
+            good = pop(&open) == *text;
+            break;
+        default:
+            break;
+        }
+    }
+    if (open)
+        good = false;                 // something was never closed
+    while (pop(&open)) {}
+    return good;
+}
+
+int main(void)
+{
+    const char *const texts[] = { "a[i] = f(x, { 1, 2 });", "(a + b]", "((a)", "a)" };
+
+    for (int i = 0; i < len(texts); i++)
+        printf("%-24s %v\n", texts[i], balanced(texts[i]) ? "fits" : "does not fit");
+    return 0;
+}

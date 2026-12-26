@@ -1,0 +1,37 @@
+// Constants, and checks that happen when the program is compiled.
+import std;
+
+const int ROWS = 3;
+const int SEATS = ROWS * 4;
+const bool VERBOSE = false;
+
+enum { FREE, TAKEN };
+
+static_assert(SEATS <= 64, "the seats have to fit into the bits of a long");
+
+int square(int x)
+{
+    return x * x;
+}
+
+int main(void)
+{
+    int seats[SEATS] = { FREE };
+    int taken = 0;
+
+    seats[5] = TAKEN;
+    seats[square(3)] = TAKEN;
+    for (int i = 0; i < len(seats); i++)
+    {
+        if (VERBOSE)
+            printf("seat %v: %v\n", i, seats[i]);
+        taken += seats[i] == TAKEN;
+    }
+    printf("%v of %v seats are taken\n", taken, SEATS);
+    switch (taken)
+    {
+    case SEATS: printf("sold out\n"); break;
+    default: printf("%v are free\n", SEATS - taken);
+    }
+    return 0;
+}

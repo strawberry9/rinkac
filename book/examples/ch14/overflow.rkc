@@ -1,0 +1,19 @@
+// Where the numbers end.
+import std;
+
+int main(void)
+{
+    int big = INT_MAX;
+    long factorial = 1;
+    unsigned __int128 huge = 1;
+    int n = 1;
+
+    printf("the largest int is %v, and one more is %v\n", big, big + 1);
+    while (checked_mul(factorial, (long)n + 1, &factorial))
+        n++;
+    printf("%v! = %v is the last factorial that fits into a long\n", n, factorial);
+    for (int i = 2; i <= 30; i++)
+        huge *= (unsigned)i;
+    printf("30! = %v needs 128 bits\n", huge);
+    return 0;
+}

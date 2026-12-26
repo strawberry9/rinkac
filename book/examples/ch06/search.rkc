@@ -1,0 +1,54 @@
+// Linear and binary search, and the steps that they take.
+import std;
+
+int steps;
+
+// Where value is in a, or -1.
+long linear(const int[] a, int value)
+{
+    for (size_t i = 0; i < len(a); i++)
+    {
+        steps++;
+        if (a[i] == value)
+            return (long)i;
+    }
+    return -1;
+}
+
+// The same, for a sorted array.
+long binary(const int[] a, int value)
+{
+    size_t low = 0, high = len(a);    // the value is in a[low..high], if anywhere
+
+    while (low < high)
+    {
+        size_t middle = low + (high - low) / 2;
+
+        steps++;
+        if (a[middle] == value)
+            return (long)middle;
+        if (a[middle] < value)
+            low = middle + 1;
+        else
+            high = middle;
+    }
+    return -1;
+}
+
+int main(void)
+{
+    int even[1000];
+    long place;
+
+    for (int i = 0; i < len(even); i++)
+        even[i] = 2 * i;
+    place = linear(even, 1500);
+    printf("linear: 1500 is at %v, found in %v steps\n", place, steps);
+    steps = 0;
+    place = binary(even, 1500);
+    printf("binary: 1500 is at %v, found in %v steps\n", place, steps);
+    steps = 0;
+    place = binary(even, 1501);
+    printf("binary: 1501 is at %v, known after %v steps\n", place, steps);
+    return 0;
+}

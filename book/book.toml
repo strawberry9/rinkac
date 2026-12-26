@@ -1,0 +1,15 @@
+[book]
+title = "Learning to Program with RinkaC"
+authors = ["strawberry9"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "build"
+
+[output.html]
+default-theme = "coal"
+preferred-dark-theme = "coal"
+site-url = "/rinkac/"
+git-repository-url = "https://github.com/strawberry9/rinkac"
+additional-css = ["custom.css"]

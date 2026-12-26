@@ -1,0 +1,37 @@
+// A function with its tests.
+import std;
+
+// The number of days in a month of a year that is or is not a leap year.
+int days(int month, bool leap)
+{
+    switch (month)
+    {
+    case 2:
+        return leap ? 29 : 28;
+    case 4: case 6: case 9: case 11:
+        return 30;
+    default:
+        return 31;
+    }
+}
+
+unittest "February"
+{
+    assert(days(2, false) == 28);
+    assert(days(2, true) == 29);
+}
+
+unittest "a year has 365 days"
+{
+    int total = 0;
+
+    for (int month = 1; month <= 12; month++)
+        total += days(month, false);
+    assert(total == 365);
+}
+
+int main(void)
+{
+    printf("%v\n", days(4, false));
+    return 0;
+}

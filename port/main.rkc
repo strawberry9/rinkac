@@ -1,0 +1,287 @@
+/* rinkaport - turns C source into RinkaC.  What follows from rules, it does;
+ * what needs a decision, the compiler then says. */
+import std;
+import names;
+import source;
+import macros;
+import lift;
+import program;
+import write;
+import tidy;
+import finish;
+
+module names "names.rkc";
+module source "source.rkc";
+module macros "macros.rkc";
+module declare "declare.rkc";
+module lift "lift.rkc";
+module program "program.rkc";
+module write "write.rkc";
+module tidy "tidy.rkc";
+module finish "finish.rkc";
+
+/* the layout is rinkafmt's */
+module tokens "../fmt/tokens.rkc";
+module shape "../fmt/shape.rkc";
+module spacing "../fmt/spacing.rkc";
+module layout "../fmt/layout.rkc";
+
+void usage(FILE *f)
+{
+    fprintf(f, "%s",
+            "usage: rinkaport [options] FILE.c...\n"
+            "\n"
+            "Turns C source into RinkaC.  One file becomes one, and has what\n"
+            "its own headers have.  Several, which are those of a program or a\n"
+            "library, become a module each: a header goes to the C file of its\n"
+            "name, or is a module of its own.\n"
+            "\n"
+            "  -o PATH       the file to write, or the directory for several;\n"
+            "                without it, one file is written to standard output\n"
+            "  -I DIR        look for headers in DIR as well\n"
+            "  -D NAME[=N]   define a macro\n"
+            "  -f            write over files that exist\n"
+            "  --extern      keep the names of functions and objects as C code\n"
+            "                sees them, to turn a program into RinkaC file by\n"
+            "                file\n"
+            "  --no-check    do not ask rinkac what is left to do\n"
+            "  -h, --help    print this\n"
+            "\n"
+            "Exit status: 0 when all files are written, also if something is\n"
+            "left to do; 1 for an error.\n");
+}
+
+noreturn void wrong(const char *message, const char *what)
+{
+    fprintf(stderr, "rinkaport: %s%s\n", message, what);
+    exit(EXIT_FAILURE);
+}
+
+Text laid_out(const char *path, Text *text)
+{
+    tokens::Source s;
+    Text result;
+
+    tokens::read_tokens(&s, text->bytes);
+    if (!s.error)
+        shape::find_shape(&s);
+    if (s.error)
+    {
+        fprintf(stderr, "%s:%d: the layout is left as it is: %s\n", path,
+                s.error_line, s.error);
+        return *text;
+    }
+    result = layout::lay_out(&s);
+    free(s.tokens);
+    text_free(text);
+    *text = result;
+    result = tidy(text_slice(text));
+    text_free(text);
+    return result;
+}
+
+void read_all_files(const char *const *paths, size_t count)
+{
+    for (size_t i = 0; i < count; i++)
+    {
+        File *f = open_file(paths[i]);
+
+        if (!f)
+        {
+            perror(paths[i]);
+            exit(EXIT_FAILURE);
+        }
+        if (f->is_header)
+            wrong("headers come with the files that include them: ", paths[i]);
+        preprocess(f);
+    }
+    look_ahead();
+}
+
+/* A C file that another one includes is a part of that one. */
+size_t leave_out_parts(const char **paths, size_t count)
+{
+    size_t left = 0;
+    Map parts = { 0 };                /* a Text for each file with parts */
+
+    for (size_t i = 0; i < count; i++)
+    {
+        const File *whole = NULL;
+
+        for (size_t k = 0; k < count; k++)
+        {
+            const File *f = open_file(paths[k]);
+
+            if (k != i && map_find(&f->includes, string_slice(paths[i])))
+                whole = f;
+        }
+        if (whole)
+        {
+            Text *names = map_add(&parts, string_slice(whole->path),
+                                  sizeof *names);
+
+            text_printf(names, "%s%s.c", names->size ? ", " : "",
+                        open_file(paths[i])->name);
+        }
+        else
+            paths[left++] = paths[i];
+    }
+    for (MapItem *i = map_first(&parts); i; i = map_next(i))
+    {
+        Text *names = i->value;
+
+        fprintf(stderr, "%v includes %v, so these are parts of it\n", i->key,
+                text_slice(names));
+        text_free(names);
+    }
+    map_free(&parts);
+    return left;
+}
+
+int main(int argc, char **argv)
+{
+    const char **paths = NULL;
+    size_t count = 0;
+    const char *to = NULL, **roots = NULL;
+    size_t root_count = 0;
+    bool check = true, over = false;
+
+    for (int i = 1; i < argc; i++)
+    {
+        const char *s = argv[i], *value = NULL;
+
+        if (s[0] != '-' || !s[1])
+        {
+            paths = grow(paths, count, sizeof paths[0]);
+            paths[count++] = s;
+            continue;
+        }
+        if (strcmp(s, "-h") == 0 || strcmp(s, "--help") == 0)
+        {
+            usage(stdout);
+            return 0;
+        }
+        if (strcmp(s, "--no-check") == 0)
+        {
+            check = false;
+            continue;
+        }
+        if (strcmp(s, "--extern") == 0)
+        {
+            keeps_names = true;
+            continue;
+        }
+        if (strcmp(s, "-f") == 0)
+        {
+            over = true;
+            continue;
+        }
+        if (!strchr("oID", s[1]) || s[1] == '-')
+            wrong("unknown option ", s);
+        value = s[2] ? s + 2 : ++i < argc ? argv[i] : NULL;
+        if (!value)
+            wrong("something is missing after ", s);
+        if (s[1] == 'o')
+            to = value;
+        else if (s[1] == 'I')
+        {
+            directories = grow(directories, directory_count,
+                               sizeof directories[0]);
+            directories[directory_count++] = value;
+        }
+        else
+        {
+            definitions = grow(definitions, definition_count,
+                               sizeof definitions[0]);
+            definitions[definition_count++] = value;
+        }
+    }
+    if (!count)
+    {
+        usage(stderr);
+        return EXIT_FAILURE;
+    }
+    is_single = count == 1;
+    if (is_single && to && !slice_ends(string_slice(to), ".rkc"))
+        wrong("the name of what one file becomes ends in .rkc, and not as ", to);
+    if (!is_single && !to)
+        wrong("several files need a directory: -o DIR", "");
+    read_all_files(paths, count);
+    count = leave_out_parts(paths, count);
+    begin_again();
+    read_all_files(paths, count);
+    lift_all();
+    divide();
+    if (!is_single && mkdir(to, 0o777) != 0 && errno != EEXIST)
+    {
+        perror(to);
+        return EXIT_FAILURE;
+    }
+    for (const Module *m = modules; m; m = m->next)
+    {
+        const char *path = is_single ? to
+            : joined(joined(joined(to, "/"), m->path), ".rkc");
+        Text text = write_module(m);
+
+        if (path && !over && access(path, F_OK) == 0)
+            wrong(path, " is there already: -f writes over it");
+        text = laid_out(path ? path : m->path, &text);
+        if (!path)
+            fwrite(text.bytes, 1, text.size, stdout);
+        else if (!write_file(path, text_slice(&text)))
+        {
+            perror(path);
+            return EXIT_FAILURE;
+        }
+        if (path && (is_single || m->is_root))
+        {
+            roots = grow(roots, root_count, sizeof roots[0]);
+            roots[root_count++] = path;
+        }
+        text_free(&text);
+    }
+    print_expanded();
+    print_missing();
+    if (atomics)
+        fprintf(stderr, "%s:%d: '_Atomic', used %d time%s from here on, is "
+                "left out: only atomic_load, atomic_store and the like are "
+                "atomic, and no plain use\n", first_atomic.file->path,
+                first_atomic.line, atomics, atomics == 1 ? "" : "s");
+    if (overflows)
+        fprintf(stderr, "%s:%d: '%s' and the like, used %d time%s from here "
+                "on, store what is left of the result when it is too large, "
+                "and checked_add leaves the object as it is\n",
+                first_overflow.file->path, first_overflow.line,
+                first_overflow.text, overflows, overflows == 1 ? "" : "s");
+    if (long_double)
+        fprintf(stderr, "long double is double now: a format that is made at "
+                "run time has %%lf for it, not %%Lf\n");
+    free_units();
+    free_files();
+    if (!root_count && !is_single)
+    {
+        const char *path = joined(to, "/rinkaport_check.rkc");
+
+        fprintf(stderr, "there is no main: a program that uses these files "
+                "names each, as in\n    module %s \"%s.rkc\";\n", modules->name,
+                modules->path);
+        if (check)
+        {
+            Text text = { NULL };
+
+            write_users(&text);
+            if (write_file(path, text_slice(&text)))
+                finish(path);
+            remove(path);
+            text_free(&text);
+        }
+    }
+    for (size_t i = 0; check && i < root_count; i++)
+        finish(roots[i]);
+    if (fflush(stdout) != 0)
+    {
+        perror("standard output");
+        return EXIT_FAILURE;
+    }
+    return 0;
+}

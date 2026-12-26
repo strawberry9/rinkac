@@ -1,0 +1,24 @@
+/* std::posix::types - the names that POSIX has for the integers of the
+ * system's interface, as <sys/types.h> declares them on x86-64 Linux */
+
+export typedef long ssize_t;
+export typedef int pid_t;
+export typedef long off_t;
+export typedef unsigned mode_t;
+export typedef unsigned uid_t;
+export typedef unsigned gid_t;
+export typedef unsigned id_t;
+export typedef unsigned long dev_t;
+export typedef unsigned long ino_t;
+export typedef unsigned long nlink_t;
+export typedef long blksize_t;
+export typedef long blkcnt_t;
+export typedef unsigned socklen_t;
+export typedef unsigned short sa_family_t;
+export typedef unsigned in_addr_t;
+export typedef unsigned short in_port_t;
+export typedef unsigned long nfds_t;
+export typedef int clockid_t;
+export typedef long suseconds_t;
+export typedef unsigned useconds_t;
+export typedef unsigned long rlim_t;

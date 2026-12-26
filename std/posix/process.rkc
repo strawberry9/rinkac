@@ -1,0 +1,20 @@
+/* std::posix::process - processes, and streams to and from commands */
+import std;
+
+export module children "process/children.rkc";
+export module results "process/results.rkc";
+export module command "process/command.rkc";
+export module resources "process/resources.rkc";
+export module processors "process/processors.rkc";
+
+export import std::posix::process::children;
+export import std::posix::process::results;
+export import std::posix::process::command;
+export import std::posix::process::resources;
+export import std::posix::process::processors;
+
+/* The name that POSIX has for _Exit: it ends the program at once. */
+export extern noreturn void _exit(int status)
+{
+    _Exit(status);
+}

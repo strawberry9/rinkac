@@ -1,0 +1,56 @@
+/* std::stdc::math::parts - taking f64s apart and putting them together */
+
+int exponent(unsigned long bits)
+{
+    return (int)(bits >> 52 & 0x7FF);
+}
+
+export extern double frexp(double x, int *exp)
+{
+    Bits b;
+    int e;
+
+    *exp = 0;
+    b.d = x;
+    e = exponent(b.u);
+    if (x == 0.0 || e == 0x7FF)
+        return x;
+    if (e == 0)                         /* subnormal */
+    {
+        b.d = x * 18014398509481984.0;  /* 2^54 */
+        e = exponent(b.u) - 54;
+    }
+    *exp = e - 1022;
+    b.u = (b.u & (SIGN_BIT | FRACTION_MASK)) | (unsigned long)1022 << 52;
+    return b.d;
+}
+
+export extern double modf(double x, double *iptr)
+{
+    Bits b, zero;
+    int e;
+
+    b.d = x;
+    zero.u = b.u & SIGN_BIT;            /* a zero with the sign of x */
+    e = exponent(b.u) - 1023;
+    if (e < 0)
+    {
+        *iptr = zero.d;
+        return x;
+    }
+    if (e >= 52)                        /* integral, infinite or NaN */
+    {
+        *iptr = x;
+        return x == x ? zero.d : x;
+    }
+    b.u &= ~(FRACTION_MASK >> e);
+    *iptr = b.d;
+    return x == b.d ? zero.d : x - b.d;
+}
+
+export extern double ldexp(double x, int exp)
+{
+    if (x == 0.0 || x - x != 0.0)       /* zero, infinite or NaN */
+        return x;
+    return narrow(__math_scalel(x, exp));
+}

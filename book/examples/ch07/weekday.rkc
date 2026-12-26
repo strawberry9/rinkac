@@ -1,0 +1,24 @@
+// The day of the week for a date.
+import std;
+
+const char *const DAYS[] = {
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"
+};
+
+// 0 for Sunday to 6 for Saturday, by a rule of Tomohiko Sakamoto.
+int weekday(int year, int month, int day)
+{
+    const int shift[] = { 0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4 };
+
+    if (month < 3)
+        year--;
+    return (year + year / 4 - year / 100 + year / 400 + shift[month - 1] + day) % 7;
+}
+
+int main(void)
+{
+    printf("1 January 2000 was a %s.\n", DAYS[weekday(2000, 1, 1)]);
+    printf("20 July 1969 was a %s.\n", DAYS[weekday(1969, 7, 20)]);
+    printf("29 February 2024 was a %s.\n", DAYS[weekday(2024, 2, 29)]);
+    return 0;
+}

@@ -1,0 +1,109 @@
+/* std::posix::io - lines of any length, streams for one thread at a time, and
+ * streams on descriptors */
+import std;
+import std::stdc::io::begin;
+import std::stdc::io::end;
+import std::stdc::io::read_until;
+import std::stdc::io::parse_mode;
+import std::stdc::io::new_stream;
+import std::stdc::io::F_STR;
+
+/* Read up to the byte `stop` and with it, however long that is, into the
+ * block *line of *size bytes from malloc, which grows as needed; *line may
+ * be NULL at first.  Returns the length, or -1 at the end. */
+export extern nodiscard ptrdiff_t getdelim(char **line, size_t *size, int stop, FILE *f)
+{
+    return read_until(line, size, stop, f);
+}
+
+/* The same for a line, with its newline. */
+export extern nodiscard ptrdiff_t getline(char **line, size_t *size, FILE *f)
+{
+    return read_until(line, size, '\n', f);
+}
+
+/* ---- streams and threads ---- */
+
+/* A thread can have a stream for itself for more than one call. */
+export extern void flockfile(FILE *f)
+{
+    begin(f);
+}
+export extern void funlockfile(FILE *f)
+{
+    end(f);
+}
+
+/* ---- streams and descriptors ---- */
+
+export extern int fileno(FILE *f)
+{
+    if (f->fd >= 0 && !(f->flags & F_STR))
+        return f->fd;
+    errno = EBADF;
+    return -1;
+}
+
+/* A stream for an open descriptor, which fclose then closes. */
+export extern nodiscard FILE *fdopen(int fd, const char *mode)
+{
+    int flags;
+
+    if (parse_mode(mode, &flags) < 0)
+        return NULL;
+    return new_stream(fd, flags, NULL);
+}
+
+/* printf to a descriptor, without a buffer. */
+export extern int vdprintf(int fd, const char *format, va_list ap)
+{
+    char few[512], *text = few;
+    va_list again;
+    int n;
+    ptrdiff_t k;
+
+    va_copy(again, ap);
+    n = vsnprintf(few, sizeof few, format, again);
+    va_end(again);
+    if (n >= (int)sizeof few)
+    {
+        text = malloc((size_t)n + 1);
+        if (!text)
+            return -1;
+        n = vsnprintf(text, (size_t)n + 1, format, ap);
+    }
+    for (int at = 0; at < n; at += (int)k)
+    {
+        k = write(fd, text + at, (size_t)(n - at));
+        if (k < 0)
+        {
+            n = -1;
+            break;
+        }
+    }
+    if (text != few)
+        free(text);
+    return n;
+}
+
+export extern int dprintf(int fd, const char *format, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, format);
+    n = vdprintf(fd, format, ap);
+    va_end(ap);
+    return n;
+}
+
+/* fseek and ftell, whose offsets have 64 bits already. */
+export extern int fseeko(FILE *f, long offset, int whence)
+{
+    return fseek(f, offset, whence);
+}
+
+export extern long ftello(FILE *f)
+{
+    return ftell(f);
+}

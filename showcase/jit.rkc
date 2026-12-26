@@ -1,0 +1,531 @@
+/* Showcase: a program that writes a program.
+ *
+ * Formulas of x and y, such as "x * x + 3 * y", are read into a tree.  The
+ * tree is evaluated in two ways: by walking it, and by the processor, for
+ * which it is turned into machine code in memory.  Both have to agree.
+ *
+ * Shows: memory from mmap that is written, then made executable and no
+ * longer writable, and called as a function: a cast makes an address a
+ * long (*)(long, long); a tree in an array, without malloc; an enumeration
+ * that `switch` has to cover; where the reading stops is shown with `^`.
+ */
+import std;
+
+/* -------------------------------------------------------------------- tree */
+
+typedef enum
+{
+    NUMBER, X, Y, NEGATE, ADD, SUBTRACT, MULTIPLY, DIVIDE, REMAINDER,
+    LESS, EQUAL, GREATER, CHOICE
+} Op;
+
+typedef struct Node Node;
+struct Node
+{
+    Op op;
+    long number;
+    const Node *a, *b, *c;            /* CHOICE: if a then b, else c */
+};
+
+typedef struct
+{
+    const char *text, *at;
+    const char *wrong, *wrong_at;       /* the first thing that is, and where */
+    Node nodes[200];
+    size_t count;
+} Reader;
+
+void blanks(Reader *r)
+{
+    while (*r->at == ' ')
+        r->at++;
+}
+
+void refuse(Reader *r, const char *wrong)
+{
+    if (r->wrong)
+        return;
+    r->wrong = wrong;
+    r->wrong_at = r->at;
+}
+
+const Node *node(Reader *r, Op op, const Node *a, const Node *b)
+{
+    Node *n;
+
+    if (r->count == len(r->nodes))
+    {
+        refuse(r, "the formula is too long");
+        return &r->nodes[0];
+    }
+    n = &r->nodes[r->count++];
+    *n = (Node){ op, 0, a, b, NULL };
+    return n;
+}
+
+bool next_is(Reader *r, char c)
+{
+    blanks(r);
+    if (*r->at != c)
+        return false;
+    r->at++;
+    return true;
+}
+
+void expect(Reader *r, char c, const char *wrong)
+{
+    if (!next_is(r, c))
+        refuse(r, wrong);
+}
+
+const Node *atom(Reader *r)
+{
+    const Node *n;
+    char *end;
+
+    blanks(r);
+    if (isdigit(*r->at))
+    {
+        Node *number = (Node *)node(r, NUMBER, NULL, NULL);
+
+        errno = 0;
+        number->number = strtol(r->at, &end, 10);
+        if (errno)
+            refuse(r, "the number is too large");
+        r->at = end;
+        return number;
+    }
+    if (next_is(r, 'x'))
+        return node(r, X, NULL, NULL);
+    if (next_is(r, 'y'))
+        return node(r, Y, NULL, NULL);
+    if (next_is(r, '('))
+    {
+        n = formula(r);
+        expect(r, ')', "a ) is missing");
+        return n;
+    }
+    if (strncmp(r->at, "if(", 3) == 0)
+    {
+        Node *choice = (Node *)node(r, CHOICE, NULL, NULL);
+
+        r->at += 3;
+        choice->a = formula(r);
+        expect(r, ',', "if(condition, then, else)");
+        choice->b = formula(r);
+        expect(r, ',', "if(condition, then, else)");
+        choice->c = formula(r);
+        expect(r, ')', "a ) is missing");
+        return choice;
+    }
+    refuse(r, *r->at ? "a number, x, y, ( or if( is expected"
+           : "the formula ends too early");
+    return &r->nodes[0];
+}
+
+const Node *unary(Reader *r)
+{
+    if (next_is(r, '-'))
+        return node(r, NEGATE, unary(r), NULL);
+    return atom(r);
+}
+
+const Node *product(Reader *r)
+{
+    const Node *n = unary(r);
+
+    for (;;)
+        if (next_is(r, '*'))
+            n = node(r, MULTIPLY, n, unary(r));
+        else if (next_is(r, '/'))
+            n = node(r, DIVIDE, n, unary(r));
+        else if (next_is(r, '%'))
+            n = node(r, REMAINDER, n, unary(r));
+        else
+            return n;
+}
+
+const Node *sum(Reader *r)
+{
+    const Node *n = product(r);
+
+    for (;;)
+        if (next_is(r, '+'))
+            n = node(r, ADD, n, product(r));
+        else if (next_is(r, '-'))
+            n = node(r, SUBTRACT, n, product(r));
+        else
+            return n;
+}
+
+const Node *formula(Reader *r)
+{
+    const Node *n = sum(r);
+
+    if (next_is(r, '<'))
+        return node(r, LESS, n, sum(r));
+    if (next_is(r, '='))
+        return node(r, EQUAL, n, sum(r));
+    if (next_is(r, '>'))
+        return node(r, GREATER, n, sum(r));
+    return n;
+}
+
+/* The tree of a formula, or NULL after saying what is wrong and where. */
+const Node *read(Reader *r, const char *text)
+{
+    const Node *n;
+
+    r->text = r->at = text;
+    r->wrong = NULL;
+    r->count = 0;
+    n = formula(r);
+    blanks(r);
+    if (*r->at)
+        refuse(r, "this does not belong to the formula");
+    if (!r->wrong)
+        return n;
+    printf("    %s\n    %*s^ %s\n", text, (int)(r->wrong_at - text), "",
+           r->wrong);
+    return NULL;
+}
+
+/* ----------------------------------------------------------------- walking */
+
+/* All arithmetic is that of the processor's 64 bits: what does not fit
+ * wraps around.  A division by 0 makes the whole formula fail. */
+long walk(const Node *n, long x, long y, bool *failed)
+{
+    unsigned long a, b;
+
+    switch (n->op)
+    {
+    case NUMBER:
+        return n->number;
+    case X:
+        return x;
+    case Y:
+        return y;
+    case NEGATE:
+        return (long)-(unsigned long)walk(n->a, x, y, failed);
+    case CHOICE:
+        return walk(walk(n->a, x, y, failed) ? n->b : n->c, x, y, failed);
+    default:
+        break;
+    }
+    a = (unsigned long)walk(n->a, x, y, failed);
+    b = (unsigned long)walk(n->b, x, y, failed);
+    switch (n->op)
+    {
+    case ADD:
+        return (long)(a + b);
+    case SUBTRACT:
+        return (long)(a - b);
+    case MULTIPLY:
+        return (long)(a * b);
+    case DIVIDE:
+    case REMAINDER:
+        if (b == 0)
+        {
+            *failed = true;
+            return 0;
+        }
+        if ((long)b == -1)             /* the processor refuses smallest / -1 */
+            return n->op == DIVIDE ? (long)-a : 0;
+        return n->op == DIVIDE ? (long)a / (long)b : (long)a % (long)b;
+    case LESS:
+        return (long)a < (long)b;
+    case EQUAL:
+        return a == b;
+    case GREATER:
+        return (long)a > (long)b;
+    default:
+        return 0;
+    }
+}
+
+/* --------------------------------------------------------------- compiling */
+
+typedef struct
+{
+    char *at;
+    size_t count, room;
+    size_t to_failure[64], failures;   /* jumps whose target is not known yet */
+    size_t body;                       /* the bytes before those for a failure */
+    bool full;
+} Code;
+
+void emit(Code *c, const char[] bytes)
+{
+    if (c->count + len(bytes) > c->room)
+    {
+        c->full = true;
+        return;
+    }
+    memcpy(c->at + c->count, bytes.ptr, len(bytes));
+    c->count += len(bytes);
+}
+
+void emit_i32(Code *c, int v)
+{
+    emit(c, ((const char *)&v)[0..4]);
+}
+
+/* A jump of the kind `first` over the code that follows, which is not
+ * written yet: where its distance goes is returned, for land(). */
+size_t jump(Code *c, const char[] first)
+{
+    emit(c, first);
+    emit_i32(c, 0);
+    return c->count;
+}
+
+void land(Code *c, size_t from)
+{
+    int distance = (int)(c->count - from);
+
+    if (!c->full)
+        memcpy(c->at + from - 4, &distance, 4);
+}
+
+/* Code that leaves the value of the tree in %rax.  x is in %rdi and y in
+ * %rsi, as for any function with two arguments; a value that has to wait
+ * for another one waits on the stack. */
+void compile(Code *c, const Node *n)
+{
+    size_t to_else, to_end;
+
+    switch (n->op)
+    {
+    case NUMBER:
+        emit(c, (const char[]){ 0x48, 0xb8 });                // mov $number, %rax
+        emit(c, ((const char *)&n->number)[0..8]);
+        return;
+    case X:
+        emit(c, (const char[]){ 0x48, 0x89, 0xf8 });          // mov %rdi, %rax
+        return;
+    case Y:
+        emit(c, (const char[]){ 0x48, 0x89, 0xf0 });          // mov %rsi, %rax
+        return;
+    case NEGATE:
+        compile(c, n->a);
+        emit(c, (const char[]){ 0x48, 0xf7, 0xd8 });          // neg %rax
+        return;
+    case CHOICE:
+        compile(c, n->a);
+        emit(c, (const char[]){ 0x48, 0x85, 0xc0 });          // test %rax, %rax
+        to_else = jump(c, (const char[]){ 0x0f, 0x84 });      // jz else
+        compile(c, n->b);
+        to_end = jump(c, (const char[]){ 0xe9 });             // jmp end
+        land(c, to_else);
+        compile(c, n->c);
+        land(c, to_end);
+        return;
+    default:
+        break;
+    }
+    compile(c, n->a);
+    emit(c, (const char[]){ 0x50 });                          // push %rax
+    compile(c, n->b);
+    emit(c, (const char[]){ 0x48, 0x89, 0xc1, 0x58 });        // mov %rax, %rcx
+    switch (n->op)                                          // pop %rax
+    {
+    case ADD:
+        emit(c, (const char[]){ 0x48, 0x01, 0xc8 });          // add %rcx, %rax
+        break;
+    case SUBTRACT:
+        emit(c, (const char[]){ 0x48, 0x29, 0xc8 });          // sub %rcx, %rax
+        break;
+    case MULTIPLY:
+        emit(c, (const char[]){ 0x48, 0x0f, 0xaf, 0xc1 });    // imul %rcx, %rax
+        break;
+    case DIVIDE:
+    case REMAINDER:
+        emit(c, (const char[]){ 0x48, 0x85, 0xc9 });          // test %rcx, %rcx
+        if (c->failures < len(c->to_failure))
+            c->to_failure[c->failures++] = jump(c, (const char[]){ 0x0f, 0x84 });
+        else
+            c->full = true;
+        emit(c, (const char[]){ 0x48, 0x83, 0xf9, 0xff,       // cmp $-1, %rcx
+                                0x75, 0x05 });              // jne divide
+        if (n->op == DIVIDE)
+            emit(c, (const char[]){ 0x48, 0xf7, 0xd8,         // neg %rax
+                                    0xeb, 0x05,             // jmp done
+                                    0x48, 0x99,             // divide: cqo
+                                    0x48, 0xf7, 0xf9 });    // idiv %rcx
+        else
+            emit(c, (const char[]){ 0x31, 0xc0, 0x90,         // xor %eax, %eax
+                                    0xeb, 0x08,             // jmp done
+                                    0x48, 0x99,             // divide: cqo
+                                    0x48, 0xf7, 0xf9,       // idiv %rcx
+                                    0x48, 0x89, 0xd0 });    // mov %rdx, %rax
+        break;
+    case LESS:
+    case EQUAL:
+    case GREATER:
+        emit(c, (const char[]){ 0x48, 0x39, 0xc8, 0x0f });    // cmp %rcx, %rax
+        emit(c, (const char[]){ n->op == LESS ? 0x9c          // setl, sete or
+                              : n->op == EQUAL ? 0x94 : 0x9f });    // setg
+        emit(c, (const char[]){ 0xc0, 0x0f, 0xb6, 0xc0 });    // %al; movzbl
+        break;                                              // %al, %eax
+    default:
+        break;
+    }
+}
+
+typedef long (*Compiled)(long, long);
+
+bool division_by_zero;                /* set by the code that is made */
+
+/* The function for a tree, in memory of its own, or NULL. */
+Compiled function_of(const Node *n, Code *c)
+{
+    const bool *flag = &division_by_zero;
+
+    c->room = 4096;
+    c->count = c->failures = 0;
+    c->full = false;
+    c->at = mmap(NULL, c->room, PROT_READ | PROT_WRITE,
+                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (c->at == MAP_FAILED)
+        return NULL;
+    emit(c, (const char[]){ 0x55, 0x48, 0x89, 0xe5 });        // push %rbp
+    compile(c, n);                                          // mov %rsp, %rbp
+    emit(c, (const char[]){ 0x5d, 0xc3 });                    // pop %rbp; ret
+    c->body = c->count;
+    /* A division by 0 jumps here, from any depth of waiting values: the
+     * stack is as it was at the beginning again, and the result is 0. */
+    for (size_t i = 0; i < c->failures; i++)
+        land(c, c->to_failure[i]);
+    emit(c, (const char[]){ 0x48, 0xb8 });                    // mov $flag, %rax
+    emit(c, ((const char *)&flag)[0..8]);
+    emit(c, (const char[]){ 0xc6, 0x00, 0x01,                 // movb $1, (%rax)
+                            0x31, 0xc0,                     // xor %eax, %eax
+                            0x48, 0x89, 0xec,               // mov %rbp, %rsp
+                            0x5d, 0xc3 });                  // pop %rbp; ret
+    /* What is executed cannot be written, and the other way round. */
+    if (c->full || mprotect(c->at, c->room, PROT_READ | PROT_EXEC) != 0)
+    {
+        munmap(c->at, c->room);
+        return NULL;
+    }
+    return (Compiled)c->at;
+}
+
+/* -------------------------------------------------------------------- main */
+
+/* Both ways for all whole x and y from -100 to 100. */
+void compare(const char *text, bool show_code)
+{
+    Reader *r = malloc(sizeof(Reader));
+    Code code;
+    const Node *tree;
+    Compiled f;
+    long sum = 0;
+    int differ = 0, fail = 0;
+
+    printf("%s\n", text);
+    if (!r)
+        return;
+    defer free(r);
+    tree = read(r, text);
+    if (!tree)
+        return;
+    f = function_of(tree, &code);
+    if (!f)
+    {
+        printf("    no code could be made\n");
+        return;
+    }
+    defer munmap(code.at, code.room);
+    if (show_code)
+    {
+        printf("   ");
+        for (size_t i = 0; i < code.body; i++)
+            printf(" %02x%s", code.at[i], i % 16 == 15 ? "\n   " : "");
+        printf("\n");
+    }
+    for (long y = -100; y <= 100; y++)
+        for (long x = -100; x <= 100; x++)
+        {
+            bool failed = false;
+            long walked = walk(tree, x, y, &failed), ran;
+
+            division_by_zero = false;
+            ran = f(x, y);
+            if (failed)
+                walked = 0;
+            if (ran != walked || failed != division_by_zero)
+                differ++;
+            fail += failed;
+            sum += ran;
+        }
+    printf("    %v nodes, %v bytes of code; f(3, 4) = %v\n", r->count,
+           code.count, f(3, 4));
+    printf("    at 40401 points: the sum is %v, ", sum);
+    if (fail)
+        printf("%d divide by 0, ", fail);
+    if (differ)
+        printf("and at %d the two ways DIFFER\n", differ);
+    else
+        printf("and the two ways agree\n");
+}
+
+int main(int argc, char **argv)
+{
+    Reader *r = malloc(sizeof(Reader));
+    Code code;
+    const Node *tree;
+    Compiled step;
+    long n = 27, most = 27;
+    int steps = 0;
+
+    if (!r)
+        return 1;
+    defer free(r);
+    if (argc == 4)                    /* jit "FORMULA" X Y */
+    {
+        tree = read(r, argv[1]);
+        step = tree ? function_of(tree, &code) : NULL;
+        if (!step)
+            return 2;
+        n = step(atol(argv[2]), atol(argv[3]));
+        if (division_by_zero)
+            printf("a division by 0\n");
+        else
+            printf("%v\n", n);
+        return division_by_zero ? 1 : 0;
+    }
+
+    compare("x + 1", true);
+    compare("x * x + 3 * y", false);
+    compare("(x - y) * (x + y) - (x * x - y * y)", false);
+    compare("-x / 7 + y % 5 - x % -3", false);
+    compare("x / y", false);
+    compare("if(x < y, y - x, if(x = y, 1000, x - y))", false);
+    compare("if(y, x / y, 0) * y + if(y, x % y, x) = x", false);
+    compare("9223372036854775807 + x * 4611686018427387904 / -1", false);
+    compare("((((((((x+1)*2+y)*3-x)*4+y)*5-x)*6+y)*7-x)*8+y)*9", false);
+
+    printf("\nWhat cannot be read:\n");
+    compare("x + * y", false);
+    compare("3 * (x + y", false);
+    compare("x y", false);
+    compare("if(x, 1)", false);
+    compare("99999999999999999999", false);
+
+    /* a function that is made once and called many times */
+    tree = read(r, "if(x % 2 = 0, x / 2, 3 * x + 1)");
+    step = tree ? function_of(tree, &code) : NULL;
+    if (!step)
+        return 1;
+    for (; n != 1; steps++)
+    {
+        n = step(n, 0);
+        most = n > most ? n : most;
+    }
+    printf("\nif(x %% 2 = 0, x / 2, 3 * x + 1), again and again from 27:\n"
+           "    %d steps to 1, by way of %v\n", steps, most);
+    munmap(code.at, code.room);
+    return 0;
+}

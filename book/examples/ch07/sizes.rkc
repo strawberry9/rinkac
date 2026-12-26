@@ -1,0 +1,14 @@
+// The sizes of the types, in bytes.
+import std;
+
+int main(void)
+{
+    double readings[12];
+    const double *first = readings;
+
+    printf("char %v, short %v, int %v, long %v\n", sizeof(char), sizeof(short), sizeof(int), sizeof(long));
+    printf("float %v, double %v, bool %v\n", sizeof(float), sizeof(double), sizeof(bool));
+    printf("an array of 12 doubles: %v, with %v elements\n", sizeof readings, len(readings));
+    printf("a pointer to it: %v\n", sizeof first);
+    return 0;
+}

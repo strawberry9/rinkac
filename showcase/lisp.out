@@ -1,0 +1,19 @@
+20! = 2432902008176640000
+fib(20) = 6765
+squares: (1 4 9 16 25 36 49 64 81 100)
+primes: (2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59)
+counters: (3 2)
+queens: 92
+1 + ... + 200000 = 20000100000
+churn: done
+error: car: not a pair
+error: the number is too large
+error: nothing-of-the-kind has no value
+error: too few arguments
+error: too deep: does a function call itself without end?
+error: quotient: division by zero
+still here
+
+8017876 cells made, of which no more than 20000 are in use at a time
+the collector took most of them back
+[exit 1]

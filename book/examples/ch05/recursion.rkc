@@ -1,0 +1,28 @@
+// Factorials and Fibonacci numbers, by recursion.
+import std;
+
+long calls;
+
+long factorial(int n)
+{
+    if (n <= 1)
+        return 1;                     // the case that needs no further call
+    return n * factorial(n - 1);
+}
+
+// Each Fibonacci number is the sum of the two before it: 0 1 1 2 3 5 8 ...
+long fibonacci(int n)
+{
+    calls++;
+    if (n < 2)
+        return n;
+    return fibonacci(n - 1) + fibonacci(n - 2);
+}
+
+int main(void)
+{
+    for (int n = 0; n <= 20; n += 5)
+        printf("%2d! = %v\n", n, factorial(n));
+    printf("fibonacci(30) = %v, after %v calls\n", fibonacci(30), calls);
+    return 0;
+}

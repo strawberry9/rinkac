@@ -1,0 +1,445 @@
+/* Constant expressions of C. */
+import std;
+import text;
+import types;
+import tokens::Token;
+import parse;
+
+export typedef enum { WHOLE, REAL, WORDS, ADDRESS } Sort;
+
+export typedef struct
+{
+    Sort sort;
+    long number;                /* WHOLE, ADDRESS */
+    bool is_unsigned, is_long; /* WHOLE */
+    double real;
+    int bytes;                 /* REAL: of its type */
+    const char *words;           /* WORDS: literals, as in C */
+    Type *type;                /* that a cast gave it, or NULL */
+    bool is_hexadecimal;       /* written like that */
+} Value;
+
+export long constant_integer(void)
+{
+    Value v = conditional();
+
+    if (v.sort != WHOLE)
+        fail("a value that is not an integer");
+    return v.number;
+}
+
+export Value constant_value(void)
+{
+    return conditional();
+}
+
+Value whole(long n, bool is_unsigned, bool is_long)
+{
+    Value v = { WHOLE, n, is_unsigned, is_long };
+
+    if (!is_long)
+        v.number = is_unsigned ? (long)(unsigned)n : (long)(int)n;
+    return v;
+}
+
+Value conditional(void)
+{
+    Value c = binary(0), a, b;
+
+    if (!accept("?"))
+        return c;
+    a = conditional();
+    expect(":");
+    b = conditional();
+    return is_true(c) ? a : b;
+}
+
+bool is_true(Value v)
+{
+    if (v.sort == WORDS)
+        fail("a condition that is text");
+    return v.sort == REAL ? v.real != 0 : v.number != 0;
+}
+
+const char *const LEVELS[][5] = {
+    { "||" }, { "&&" }, { "|" }, { "^" }, { "&" }, { "==", "!=" },
+    { "<=", ">=", "<", ">" }, { "<<", ">>" }, { "+", "-" }, { "*", "/", "%" }
+};
+
+Value binary(int level)
+{
+    if (level == (int)len(LEVELS))
+        return unary();
+    Value a = binary(level + 1);
+    for (;;)
+    {
+        const char *sign = NULL;
+
+        for (int i = 0; LEVELS[level][i] && !sign; i++)
+            if (accept(LEVELS[level][i]))
+                sign = LEVELS[level][i];
+        if (!sign)
+            return a;
+        a = compute(sign, a, binary(level + 1));
+    }
+}
+
+double to_real(Value v)
+{
+    if (v.sort == REAL)
+        return v.real;
+    return v.is_unsigned ? (double)(unsigned long)v.number : (double)v.number;
+}
+
+Value compute(const char *sign, Value a, Value b)
+{
+    bool hexadecimal = a.is_hexadecimal || b.is_hexadecimal;
+    Value v;
+
+    if (strcmp(sign, "&&") == 0)
+        return whole(is_true(a) && is_true(b), false, false);
+    if (strcmp(sign, "||") == 0)
+        return whole(is_true(a) || is_true(b), false, false);
+    if (a.sort > REAL || b.sort > REAL)
+        fail("arithmetic with text or addresses");
+    if (a.sort == REAL || b.sort == REAL)
+    {
+        v = compute_real(sign, to_real(a), to_real(b));
+        if (v.sort == REAL)
+        {
+            v.bytes = a.sort == REAL ? a.bytes : b.bytes;
+            if (b.sort == REAL && b.bytes > v.bytes)
+                v.bytes = b.bytes;
+        }
+        return v;
+    }
+    v = compute_whole(sign, a, b);
+    v.is_hexadecimal = hexadecimal;
+    return v;
+}
+
+Value compute_real(const char *sign, double a, double b)
+{
+    Value v = { REAL };
+
+    switch (sign[0])
+    {
+    case '+': v.real = a + b; break;
+    case '-': v.real = a - b; break;
+    case '*': v.real = a * b; break;
+    case '/': v.real = a / b; break;
+    case '<': v = whole(sign[1] ? a <= b : a < b, false, false); break;
+    case '>': v = whole(sign[1] ? a >= b : a > b, false, false); break;
+    case '=': v = whole(a == b, false, false); break;
+    case '!': v = whole(a != b, false, false); break;
+    default: fail("an operation on floating-point numbers");
+    }
+    return v;
+}
+
+Value compute_whole(const char *sign, Value a, Value b)
+{
+    bool is_long = a.is_long || b.is_long;
+    bool is_unsigned = (a.is_unsigned && a.is_long == is_long)
+        || (b.is_unsigned && b.is_long == is_long);
+    int bits = (int)(b.number & (a.is_long ? 63 : 31));
+    unsigned long x, y, z = 0;
+
+    if (sign[0] == sign[1] && sign[0] == '<')
+        return whole((long)((unsigned long)a.number << bits), a.is_unsigned, a.is_long);
+    if (sign[0] == sign[1] && sign[0] == '>')
+        return whole(a.is_unsigned ? (long)((unsigned long)a.number >> bits)
+                     : a.number >> bits, a.is_unsigned, a.is_long);
+    x = (unsigned long)whole(a.number, is_unsigned, is_long).number;
+    y = (unsigned long)whole(b.number, is_unsigned, is_long).number;
+    if ((sign[0] == '/' || sign[0] == '%')
+        && (!y || (!is_unsigned && y == (unsigned long)-1)))
+    {
+        if (!y)
+            fail("a division by zero");
+        return whole(sign[0] == '%' ? 0 : (long)(0 - x), is_unsigned,
+                     is_long);
+    }
+    bool less = is_unsigned ? x < y : (long)x < (long)y;
+    switch (sign[0])
+    {
+    case '+': z = x + y; break;
+    case '-': z = x - y; break;
+    case '*': z = x * y; break;
+    case '/': z = is_unsigned ? x / y : (unsigned long)((long)x / (long)y); break;
+    case '%': z = is_unsigned ? x % y : (unsigned long)((long)x % (long)y); break;
+    case '&': z = x & y; break;
+    case '|': z = x | y; break;
+    case '^': z = x ^ y; break;
+    case '<': return whole(less || (sign[1] && x == y), false, false);
+    case '>': return whole(!less && (sign[1] || x != y), false, false);
+    case '=': return whole(x == y, false, false);
+    case '!': return whole(x != y, false, false);
+    }
+    return whole((long)z, is_unsigned, is_long);
+}
+
+Value cast(Type *t, Value v)
+{
+    Type *r = real(t);
+
+    switch (r->kind)
+    {
+    case INT: case BOOL: case ENUM:
+        if (v.sort == WORDS)
+            fail("text as a number");
+        if (v.sort == REAL)
+            v.number = (long)v.real;
+        if (r->kind == BOOL)
+            v = whole(is_true(v), false, false);
+        else if (r->kind == ENUM)
+            v = whole(v.number, false, false);
+        else if (r->bytes == 16)
+            fail("a constant of 128 bits");
+        else
+            v = narrow(v, r);
+        break;
+    case FLOAT:
+        if (v.sort > REAL)
+            fail("text or an address as a number");
+        v.real = r->bytes == 4 ? (double)(float)to_real(v) : to_real(v);
+        v.sort = REAL;
+        v.bytes = r->bytes;
+        break;
+    case POINTER:
+        if (v.sort == REAL || v.sort == WORDS)
+            fail("a pointer to a constant");
+        v.sort = ADDRESS;
+        break;
+    default:
+        fail("a cast to this type");
+    }
+    v.type = t;
+    return v;
+}
+
+Value narrow(Value v, const Type *t)
+{
+    bool hexadecimal = v.is_hexadecimal;
+    long n = v.number;
+
+    switch (t->bytes)
+    {
+    case 1: n = t->is_signed ? (long)(signed char)n : (long)(char)n; break;
+    case 2: n = t->is_signed ? (long)(short)n : (long)(unsigned short)n; break;
+    }
+    v = whole(n, !t->is_signed && t->bytes >= 4, t->bytes == 8);
+    v.is_hexadecimal = hexadecimal;
+    return v;
+}
+
+Value unary(void)
+{
+    Value v;
+
+    if (accept("("))
+    {
+        if (begins_type())
+        {
+            Type *t = type_name();
+
+            expect(")");
+            return cast(t, unary());
+        }
+        v = conditional();
+        expect(")");
+        return v;
+    }
+    if (accept("+"))
+        return without_type(unary());
+    if (accept("-"))
+    {
+        v = without_type(unary());
+        if (v.sort > REAL)
+            fail("arithmetic with text or addresses");
+        v.real = -v.real;
+        if (v.sort == WHOLE)
+            v = whole((long)(0 - (unsigned long)v.number), v.is_unsigned, v.is_long);
+        return v;
+    }
+    if (accept("~"))
+    {
+        v = without_type(unary());
+        if (v.sort != WHOLE)
+            fail("~ of something else than an integer");
+        v.number = whole(~v.number, v.is_unsigned, v.is_long).number;
+        return v;
+    }
+    if (accept("!"))
+        return whole(!is_true(unary()), false, false);
+    accept("__extension__");
+    return primary();
+}
+
+Value without_type(Value v)
+{
+    v.type = NULL;
+    return v;
+}
+
+Value size_or_align(bool align)
+{
+    Layout a;
+
+    expect("(");
+    if (!begins_type())
+        fail("the size of an expression");
+    a = layout_of(type_name());
+    expect(")");
+    if (!a.is_known)
+        fail("the size of an unknown type");
+    return whole(align ? a.align : a.size, true, true);
+}
+
+Value offset(void)
+{
+    Type *t;
+    const char *name;
+    const Record *r;
+
+    expect("(");
+    t = real(type_name());
+    expect(",");
+    name = next()->text;
+    expect(")");
+    if (t->kind != RECORD)
+        fail("offsetof");
+    r = t->record;
+    for (int i = 0; i < r->count; i++)
+        if (r->members[i].name && strcmp(r->members[i].name, name) == 0)
+            return whole(offset_of(r, i), true, true);
+    fail("offsetof");
+}
+
+Value primary(void)
+{
+    const Token *t = next();
+    const parse::Item *i;
+
+    switch (t->kind)
+    {
+    case tokens::NUMBER:
+        return number(t->text);
+    case tokens::CHAR:
+        return character(t->text);
+    case tokens::STRING:
+        return words(t->text);
+    case tokens::NAME:
+        if (strcmp(t->text, "sizeof") == 0)
+            return size_or_align(false);
+        if (strcmp(t->text, "_Alignof") == 0
+            || strcmp(t->text, "__alignof__") == 0)
+            return size_or_align(true);
+        if (strcmp(t->text, "__builtin_offsetof") == 0)
+            return offset();
+        i = find_item(t->text);
+        if (i && i->what == CONSTANT)
+        {
+            const Type *type = constant_type(i->enumeration);
+
+            return whole(i->value, !type->is_signed, type->bytes == 8);
+        }
+        if (i && i->what == OBJECT && i->constant)
+            return *i->constant;
+        fail("a name that is not a constant");
+    default:
+        fail("not a constant expression");
+    }
+}
+
+Value number(const char *s)
+{
+    Value v = { WHOLE };
+    char *end;
+    bool hexadecimal = s[0] == '0' && (s[1] == 'x' || s[1] == 'X');
+    bool octal = s[0] == '0' && isdigit(s[1]);
+    bool two = s[0] == '0' && (s[1] == 'b' || s[1] == 'B');
+    int longs = 0, us = 0;
+    unsigned long n;
+
+    if (strpbrk(s, hexadecimal ? ".pP" : ".eE"))
+    {
+        v.sort = REAL;
+        v.real = strtod(s, &end);
+        v.bytes = *end == 'f' || *end == 'F' ? 4 : 8;
+        if (v.bytes == 4)
+            v.real = strtof(s, NULL);
+        if (end[v.bytes == 4])        /* also the L of a long double */
+            fail("the suffix of a number");
+        return v;
+    }
+    errno = 0;
+    n = strtoul(two ? s + 2 : s, &end, two ? 2 : 0);
+    if (errno)
+        fail("a number that is too large");
+    for (; *end; end++)
+    {
+        if (*end == 'u' || *end == 'U')
+            us++;
+        else if (*end == 'l' || *end == 'L')
+            longs++;
+        else
+            fail("the suffix of a number");
+    }
+    v = whole((long)n, us > 0, longs > 0 || n > UINT_MAX
+              || (n > INT_MAX && !us && !hexadecimal && !octal && !two));
+    if (!us && !v.is_long && n > INT_MAX)
+        v = whole((long)n, true, false);
+    if (!us && n > LONG_MAX)
+        v.is_unsigned = true;
+    v.is_hexadecimal = hexadecimal;
+    return v;
+}
+
+Value character(const char *s)
+{
+    char *end;
+    long n = 0;
+
+    if (*s++ != '\'')
+        fail("a wide character");
+    if (*s != '\\')
+        n = *s++;
+    else if (isdigit(s[1]) || s[1] == 'x')
+    {
+        n = strtol(s + 1 + (s[1] == 'x'), &end, s[1] == 'x' ? 16 : 8);
+        s = end;
+    }
+    else
+    {
+        const char *const names = "abfnrtve";
+        const char *const values = "\a\b\f\n\r\t\v\x1b";
+        const char *which = strchr(names, s[1]);
+
+        n = which && s[1] ? values[which - names] : s[1];
+        s += 2;
+    }
+    if (strcmp(s, "'") != 0)
+        fail("a character constant with several characters");
+    return whole((signed char)n, false, false);
+}
+
+Value words(const char *s)
+{
+    Value v = { WORDS };
+    Text t = { NULL };
+
+    if (*s != '"')
+        fail("wide text");
+    text_printf(&t, "%s", s);
+    while (parse::peek()->kind == tokens::STRING)
+    {
+        const char *more = next()->text;
+
+        if (*more != '"')
+            fail("wide text");
+        text_printf(&t, " %s", more);
+    }
+    v.words = t.bytes;
+    return v;
+}

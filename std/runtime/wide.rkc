@@ -1,0 +1,218 @@
+/* std::runtime::wide - what the compiler calls for some operations on __int128
+ * and unsigned __int128 */
+import std;
+
+/* The quotient of the number high:low and d, which has 64 bits. */
+unsigned long divide(unsigned long low, unsigned long high, unsigned long d, unsigned long *rest)
+{
+    asm("divq %rcx", %rax = low, %rdx = high, %rcx = d, low = %rax,
+        *rest = %rdx);
+    return low;
+}
+
+long highest_bit(unsigned long n)
+{
+    long bit;
+
+    asm("bsrq %rcx, %rax", %rcx = n, bit = %rax);
+    return bit;
+}
+
+/* The quotient a / b; *rest becomes the remainder. */
+unsigned __int128 division(unsigned __int128 a, unsigned __int128 b, unsigned __int128 *rest)
+{
+    unsigned long low = (unsigned long)a, high = (unsigned long)(a >> 64), top = (unsigned long)(b >> 64);
+    unsigned long n, r;
+    long shift;
+
+    if (top == 0)
+    {
+        n = high / (unsigned long)b;
+        low = divide(low, high % (unsigned long)b, (unsigned long)b, &r);
+        *rest = r;
+        return (unsigned __int128)n << 64 | low;
+    }
+    if (a < b)
+    {
+        *rest = a;
+        return 0;
+    }
+    /* Divide by the first 64 digits of b.  The result can only be 1 too
+     * large, which it isn't after subtracting 1, so it may be 1 too small. */
+    shift = 63 - highest_bit(top);
+    if (shift == 0)
+    {
+        *rest = a - b;
+        return 1;
+    }
+    a >>= 1;
+    n = divide((unsigned long)a, (unsigned long)(a >> 64), (unsigned long)(b << shift >> 64), &r);
+    n = n >> (63 - shift);
+    if (n > 0)
+        n--;
+    a = ((unsigned __int128)high << 64 | low) - n * b;
+    if (a >= b)
+    {
+        a -= b;
+        n++;
+    }
+    *rest = a;
+    return n;
+}
+
+export unsigned __int128 unsigned_quotient(unsigned __int128 a, unsigned __int128 b)
+{
+    unsigned __int128 rest;
+
+    return division(a, b, &rest);
+}
+export unsigned __int128 unsigned_remainder(unsigned __int128 a, unsigned __int128 b)
+{
+    unsigned __int128 rest;
+
+    division(a, b, &rest);
+    return rest;
+}
+
+unsigned __int128 size_of(__int128 n)
+{
+    return n < 0 ? -(unsigned __int128)n : (unsigned __int128)n;
+}
+
+export __int128 quotient(__int128 a, __int128 b)
+{
+    unsigned __int128 rest, q = division(size_of(a), size_of(b), &rest);
+
+    return (__int128)((a < 0) != (b < 0) ? -q : q);
+}
+export __int128 remainder(__int128 a, __int128 b)
+{
+    unsigned __int128 rest;
+
+    division(size_of(a), size_of(b), &rest);
+    return (__int128)(a < 0 ? -rest : rest);
+}
+
+/* The first 64 digits of n, which is 2^64 or more.  The last of them is also
+ * 1 if others are left out that aren't 0: this is all that rounding needs to
+ * know.  *scale becomes the power of 2 for the rest. */
+unsigned long leading(unsigned __int128 n, double *scale)
+{
+    long bits = highest_bit((unsigned long)(n >> 64)) + 1;
+    unsigned long most = (unsigned long)(n >> bits), power = (unsigned long)(1023 + bits) << 52;
+
+    if (n << (128 - bits) != 0)
+        most |= 1;
+    memcpy(scale, &power, sizeof *scale);
+    return most;
+}
+
+export double unsigned_f64(unsigned __int128 n)
+{
+    double scale;
+
+    return n >> 64 == 0 ? (double)(unsigned long)n : leading(n, &scale) * scale;
+}
+export float unsigned_f32(unsigned __int128 n)
+{
+    double scale;
+
+    if (n >> 64 == 0)
+        return (float)(unsigned long)n;
+    float most = (float)leading(n, &scale);
+    return most * (float)scale;
+}
+export double signed_f64(__int128 n)
+{
+    double size = unsigned_f64(size_of(n));
+
+    return n < 0 ? -size : size;
+}
+export float signed_f32(__int128 n)
+{
+    float size = unsigned_f32(size_of(n));
+
+    return n < 0 ? -size : size;
+}
+
+export unsigned __int128 to_unsigned(double x)
+{
+    unsigned long bits;
+    int power;
+
+    if (x < 9223372036854775808.0)
+        return (unsigned __int128)(long)x;
+    memcpy(&bits, &x, sizeof bits);
+    power = (int)(bits >> 52 & 2047) - 1075;
+    bits = bits & (1ul << 52) - 1 | 1ul << 52;
+    return power < 128 ? (unsigned __int128)bits << power : 0;
+}
+export __int128 to_signed(double x)
+{
+    return x < 0 ? -(__int128)to_unsigned(-x) : (__int128)to_unsigned(x);
+}
+
+/* ---- arithmetic that notices an overflow ----
+ *
+ * a and b are the bits of two numbers, which have a sign if `signs` has
+ * A_SIGNED or B_SIGNED.  *to becomes the last 128 bits of the exact result,
+ * and the functions say whether they are all of it: for a unsigned __int128, or with
+ * TO_SIGNED for an __int128. */
+const int A_SIGNED = 1, B_SIGNED = 2, TO_SIGNED = 4;
+
+int is_minus(unsigned __int128 n, int is_signed)
+{
+    return is_signed && n >> 127 != 0 ? 1 : 0;
+}
+
+/* The exact result is n + rest * 2^128. */
+bool is_all(unsigned __int128 n, int rest, int signs)
+{
+    return signs & TO_SIGNED ? rest == -(int)(n >> 127) : rest == 0;
+}
+
+export bool exact_sum(unsigned __int128 a, unsigned __int128 b, int signs, unsigned __int128 *to)
+{
+    unsigned __int128 n = a + b;
+
+    *to = n;
+    return is_all(n, (n < a ? 1 : 0) - is_minus(a, signs & A_SIGNED)
+                  - is_minus(b, signs & B_SIGNED), signs);
+}
+
+export bool exact_difference(unsigned __int128 a, unsigned __int128 b, int signs, unsigned __int128 *to)
+{
+    unsigned __int128 n = a - b;
+
+    *to = n;
+    return is_all(n, is_minus(b, signs & B_SIGNED)
+                  - is_minus(a, signs & A_SIGNED) - (a < b ? 1 : 0), signs);
+}
+
+export bool exact_product(unsigned __int128 a, unsigned __int128 b, int signs, unsigned __int128 *to)
+{
+    bool minus = false;
+    unsigned __int128 cross, n;
+
+    if (is_minus(a, signs & A_SIGNED))
+    {
+        a = -a;
+        minus = !minus;
+    }
+    if (is_minus(b, signs & B_SIGNED))
+    {
+        b = -b;
+        minus = !minus;
+    }
+    n = a * b;
+    *to = minus ? -n : n;
+    /* one of them has only 64 bits, or the product more than 128 */
+    if (a >> 64 != 0 && b >> 64 != 0)
+        return false;
+    cross = (a >> 64) * (unsigned long)b + (b >> 64) * (unsigned long)a;
+    if (cross >> 64 != 0 || n >> 64 < cross)
+        return false;
+    if (signs & TO_SIGNED)
+        return n <= ((unsigned __int128)1 << 127) - (minus ? 0 : 1);
+    return !minus || n == 0;
+}

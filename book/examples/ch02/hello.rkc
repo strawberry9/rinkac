@@ -1,0 +1,8 @@
+// The first program: it prints a line of text.
+import std;
+
+int main(void)
+{
+    printf("Welcome to RinkaC!\n");
+    return 0;
+}

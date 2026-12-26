@@ -1,0 +1,123 @@
+/* std::posix::terminal - how a terminal treats what is typed
+ *
+ * It keeps a line until its end and shows what is typed.  A program that wants
+ * each key at once turns that off, and has to turn it on again:
+ *
+ *     termios before, raw;
+ *
+ *     if (tcgetattr(STDIN_FILENO, &before) < 0)
+ *         return;                      (it is no terminal)
+ *     raw = before;
+ *     raw.c_lflag &= ~(ICANON | ECHO);
+ *     tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw);
+ *     defer tcsetattr(STDIN_FILENO, TCSAFLUSH, &before);
+ */
+import std;
+import std::runtime::sys;
+
+export const int NCCS = 32;
+
+/* What it does with input, output, the line and typing, in this order, and
+ * the characters that mean something, by the names V... below. */
+export struct termios
+{
+    unsigned c_iflag, c_oflag, c_cflag, c_lflag;
+    char line;
+    char c_cc[NCCS];
+    unsigned c_ispeed, c_ospeed;
+};
+
+/* in c_iflag */
+export const unsigned IGNBRK = 1, BRKINT = 2, IGNPAR = 4, PARMRK = 8, INPCK = 16,
+    ISTRIP = 32, INLCR = 64, IGNCR = 128, ICRNL = 256, IXON = 1024,
+    IXANY = 2048, IXOFF = 4096;
+
+/* in c_oflag */
+export const unsigned OPOST = 1, ONLCR = 4;
+
+/* in c_cflag */
+export const unsigned CSIZE = 48, CS5 = 0, CS6 = 16, CS7 = 32, CS8 = 48,
+    CSTOPB = 64, CREAD = 128, PARENB = 256, PARODD = 512, HUPCL = 1024,
+    CLOCAL = 2048;
+
+/* in c_lflag */
+export const unsigned ISIG = 1, ICANON = 2, ECHO = 8, ECHOE = 16, ECHOK = 32,
+    ECHONL = 64, NOFLSH = 128, TOSTOP = 256, IEXTEN = 32768;
+
+/* in c_cc: read returns after VMIN bytes, or VTIME tenths of a second */
+export const int VINTR = 0, VQUIT = 1, VERASE = 2, VKILL = 3, VEOF = 4,
+    VTIME = 5, VMIN = 6, VSTART = 8, VSTOP = 9, VSUSP = 10, VEOL = 11;
+
+/* when a change happens: now, after all output, or then without the input
+ * that nobody has read */
+export const int TCSANOW = 0, TCSADRAIN = 1, TCSAFLUSH = 2;
+
+/* for tcflush: input, output or both */
+export const int TCIFLUSH = 0, TCOFLUSH = 1, TCIOFLUSH = 2;
+
+const unsigned long TCGETS = 0x5401, TCSETS = 0x5402, TCSBRK = 0x5409, TCFLSH = 0x540b;
+const unsigned SPEED = 0o10017;              /* the bits of it in c_cflag */
+
+/* The structure of Linux, which has fewer characters and no speeds. */
+typedef struct
+{
+    unsigned flags[4];
+    char line, cc[19];
+} Settings;
+
+export extern nodiscard int tcgetattr(int fd, struct termios *t)
+{
+    Settings s;
+
+    if (sysret(sys3(SYS_IOCTL, fd, (long)TCGETS, (long)&s)) < 0)
+        return -1;
+    memset(t, 0, sizeof *t);
+    memcpy(t, &s, sizeof s);
+    t->c_ispeed = t->c_ospeed = t->c_cflag & SPEED;
+    return 0;
+}
+
+export extern int tcsetattr(int fd, int when, const struct termios *t)
+{
+    Settings s;
+
+    if (when < TCSANOW || when > TCSAFLUSH)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(&s, t, sizeof s);
+    return (int)sysret(sys3(SYS_IOCTL, fd, (long)TCSETS + when, (long)&s));
+}
+
+/* Drop what was typed and not read, or written and not sent. */
+export extern int tcflush(int fd, int what)
+{
+    return (int)sysret(sys3(SYS_IOCTL, fd, (long)TCFLSH, what));
+}
+
+/* Wait until all output is sent. */
+export extern int tcdrain(int fd)
+{
+    return (int)sysret(sys3(SYS_IOCTL, fd, (long)TCSBRK, 1));
+}
+
+/* Every byte as it comes, without any meaning.  It is not of POSIX. */
+export extern void cfmakeraw(struct termios *t)
+{
+    t->c_iflag &= ~(IGNBRK | BRKINT | PARMRK | ISTRIP | INLCR | IGNCR | ICRNL
+                    | IXON);
+    t->c_oflag &= ~OPOST;
+    t->c_lflag &= ~(ECHO | ECHONL | ICANON | ISIG | IEXTEN);
+    t->c_cflag = t->c_cflag & ~(CSIZE | PARENB) | CS8;
+    t->c_cc[VMIN] = 1;
+    t->c_cc[VTIME] = 0;
+}
+
+/* How many rows and columns there are: ioctl(fd, TIOCGWINSZ, &size).  When
+ * that changes, the program gets SIGWINCH. */
+export struct winsize
+{
+    unsigned short ws_row, ws_col, ws_xpixel, ws_ypixel;
+};
+export const unsigned long TIOCGWINSZ = 0x5413, TIOCSWINSZ = 0x5414;

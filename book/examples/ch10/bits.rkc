@@ -1,0 +1,26 @@
+// A set of permissions in the bits of one number.
+import std;
+
+typedef enum { READ = 1, WRITE = 2, RUN = 4, SHARE = 8 } Permission;
+
+void show(const char *what, unsigned bits)
+{
+    printf("%-22s %04b  %v%v%v%v\n", what, bits, bits & READ ? "r" : "-", bits & WRITE ? "w" : "-",
+           bits & RUN ? "x" : "-", bits & SHARE ? "s" : "-");
+}
+
+int main(void)
+{
+    unsigned rights = READ | WRITE;
+
+    show("READ | WRITE", rights);
+    rights |= SHARE;                  // set a bit
+    show("with SHARE", rights);
+    rights &= ~(unsigned)WRITE;       // clear a bit
+    show("without WRITE", rights);
+    rights ^= RUN;                    // turn a bit over
+    show("RUN turned over", rights);
+    show("moved left by 1", rights << 1 & 15);
+    printf("13 has %v bits that are 1, and 1 << 10 is %v\n", count_ones(13u), 1 << 10);
+    return 0;
+}

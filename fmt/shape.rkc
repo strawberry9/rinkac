@@ -1,0 +1,380 @@
+/* What the tokens form: which statement begins where, how deep it is, and
+ * what each brace holds.  This is less than a parser: it accepts much that the
+ * compiler does not, but nothing whose structure is unclear. */
+import std;
+import tokens;
+
+Source *source;
+Token *tokens;                        /* those of source */
+int at;                               /* the token being looked at */
+
+/* The next token that is not a comment. */
+export int after(const Source *s, int i)
+{
+    do
+        i++;
+    while (i < s->count && s->tokens[i].kind == COMMENT);
+    return i < s->count ? i : s->count - 1;
+}
+
+/* The one before, or -1. */
+export int before(const Source *s, int i)
+{
+    do
+        i--;
+    while (i >= 0 && s->tokens[i].kind == COMMENT);
+    return i;
+}
+
+void fail(int i, const char *message)
+{
+    if (!source->error)
+    {
+        source->error = message;
+        source->error_line = tokens[i].line;
+    }
+    at = source->count - 1;
+}
+
+void step(void)
+{
+    at = after(source, at);
+}
+
+bool is_opening(int id)
+{
+    return id == '(' || id == '[' || id == '{';
+}
+
+bool is_closing(int id)
+{
+    return id == ')' || id == ']' || id == '}';
+}
+
+void match_brackets(void)
+{
+    int open = -1;                    /* the innermost */
+
+    for (int i = 0; i < source->count; i++)
+    {
+        Token *t = &tokens[i];
+
+        t->outer = open;
+        if (is_opening(t->id))
+        {
+            open = i;
+        }
+        else if (is_closing(t->id))
+        {
+            if (open < 0
+                || tokens[open].id != (t->id == ')' ? '(' : t->id - 2))
+            {
+                fail(i, "a bracket that closes nothing");
+                return;
+            }
+            t->match = open;
+            tokens[open].match = i;
+            t->outer = open = tokens[open].outer;
+        }
+    }
+    if (open >= 0)
+        fail(open, "a bracket that is not closed");
+}
+
+/* Token i begins something at this level. */
+void begin(int i, int level, bool alone)
+{
+    tokens[i].start = true;
+    tokens[i].level = level > 0 ? level : 0;
+    tokens[i].alone = alone;
+}
+
+/* What the brace at i holds, if no function comes before it. */
+Role role_of(int i)
+{
+    int name = before(source, i), word;
+
+    if (name < 0)
+        return PLAIN;
+    word = tokens[name].id == OTHER || tokens[name].kind == TEXT
+        ? before(source, name) : name;
+    if (word < 0)
+        return PLAIN;
+    switch (tokens[word].id)
+    {
+    case STRUCT: case UNION: return RECORD;
+    case ENUM: return NAMES;
+    case UNITTEST: return BODY;
+    default: return PLAIN;
+    }
+}
+
+/* The inside of the brace at `at`, and the brace after it. */
+void inside(Role role, int level)
+{
+    int open = at, close = tokens[at].match;
+
+    tokens[open].role = tokens[close].role = role;
+    begin(open, level, tokens[open].alone);
+    begin(close, level, false);
+    step();
+    while (at < close)
+    {
+        if (role == NAMES)
+        {
+            begin(at, level + 1, false);
+            while (at < close && tokens[at].id != ',')
+            {
+                at = tokens[at].match > at ? tokens[at].match : at;
+                step();
+            }
+            if (at < close)
+                step();
+        }
+        else if (role == BLOCK || role == BODY)
+        {
+            statement(level + 1, true);
+        }
+        else
+        {
+            begin(at, level + 1, true);
+            declaration(level + 1, close, true);
+        }
+    }
+    if (at == close)
+        step();
+    else
+        fail(close, "a statement without an end before this brace");
+}
+
+/* Do the parameters of a function end before the brace at i?  In
+ * `int (*row(void))[2] {`, the lengths of an array come in between. */
+bool follows_parameters(int i)
+{
+    int b = before(source, i);
+
+    while (b >= 0 && tokens[b].id == ']')
+        b = before(source, tokens[b].match);
+    return b >= 0 && tokens[b].id == ')';
+}
+
+/* A declaration or an expression, with its semicolon or its body: outside of
+ * functions, a body follows the parameters of a function. */
+void declaration(int level, int end, bool is_item)
+{
+    bool value = false;
+    int first = at, outer = tokens[at].outer;
+    Role role;
+
+    for (; at < end; step())
+    {
+        Token *t = &tokens[at];
+        bool here = t->outer == outer;
+
+        if (here && t->id == ';')
+        {
+            step();
+            return;
+        }
+        if (is_closing(t->id) && t->match < first)
+            break;
+        value |= here && t->id == '=';
+        while (at < end && tokens[at].id == '{')
+        {
+            role = role_of(at);
+            if (role == PLAIN && here && !value && is_item
+                && follows_parameters(at))
+                role = BODY;
+            if (role == PLAIN)
+                break;
+            inside(role, level);
+            if (role == BODY)
+                return;
+        }
+        if (at < end && tokens[at].id == ';' && tokens[at].outer == outer)
+        {
+            step();
+            return;
+        }
+    }
+    fail(at, "a ';' is missing");
+}
+
+void parentheses(void)
+{
+    if (tokens[at].id != '(')
+    {
+        fail(at, "a '(' is missing");
+        return;
+    }
+    tokens[at].control = tokens[tokens[at].match].control = true;
+    at = tokens[at].match;
+    step();
+}
+
+/* The white space that the line of token i begins with. */
+const char[] indent_of(int i)
+{
+    const char *start = tokens[i].text, *end;
+
+    while (start > source->text && start[-1] != '\n')
+        start--;
+    end = start;
+    while (*end == ' ' || *end == '\t')
+        end++;
+    return start[0..(size_t)(end - start)];
+}
+
+/* Does the statement at next look like a part of the if or the loop at
+ * guard, as the one at first is, which alone belongs to it?  It does if it
+ * stands in the line of first, or is indented like it, and that is further
+ * than the line of guard.  The compiler reports this (body_of in parse.c,
+ * which this follows), and a new layout would hide it. */
+bool looks_like_part(int guard, int first, int next)
+{
+    const char[] g = indent_of(guard), b = indent_of(first), x = indent_of(next);
+    int id = tokens[next].id;
+
+    if (id == ELSE || id == '}' || id == ';' || tokens[next].kind == END
+        || tokens[first].line <= tokens[guard].line
+        || b.ptr + b.len != tokens[first].text || g.len >= b.len
+        || memcmp(g.ptr, b.ptr, g.len) != 0)
+        return false;
+    if (tokens[next].line == tokens[first].line)
+        return true;
+    return x.ptr + x.len == tokens[next].text && slice_equal(x, b);
+}
+
+/* What the if, the else, the loop or the switch at guard contains. */
+void body(int guard, int level)
+{
+    int first = at;
+
+    if (tokens[at].id == '{')
+    {
+        inside(BLOCK, level);
+        return;
+    }
+    statement(level + 1, false);
+    if (tokens[guard].id != DO && tokens[guard].id != SWITCH
+        && !source->error && looks_like_part(guard, first, at))
+        fail(at, "this looks like a part of the 'if' or the loop before it, "
+             "and is none: without braces, one statement belongs to it");
+}
+
+/* The label at `at`, and the block after a case, which is as deep as it. */
+void label(int level)
+{
+    int choices = 0;
+    bool goes_on = tokens[at].id != CASE && tokens[at].id != DEFAULT;
+
+    begin(at, level - 1, tokens[at].alone);
+    tokens[at].label = true;
+    for (; tokens[at].kind != END; step())
+    {
+        if (is_opening(tokens[at].id))
+            at = tokens[at].match;
+        if (tokens[at].id == '?')
+            choices++;
+        if (tokens[at].id == ':' && choices-- == 0)
+            break;
+        if (tokens[at].id == ';' || tokens[at].id == '}')
+        {
+            fail(at, "a ':' is missing");
+            return;
+        }
+    }
+    tokens[at].label = true;
+    step();
+    if (goes_on || tokens[at].id != '{')
+        return;
+    begin(at, level - 1, true);
+    inside(BLOCK, level - 1);
+}
+
+void statement(int level, bool alone)
+{
+    begin(at, level, alone);
+    simple_statement(level);
+}
+
+/* The statement at `at`, which can also stand behind an else. */
+void simple_statement(int level)
+{
+    int guard = at;
+
+    switch (tokens[at].id)
+    {
+    case '{':
+        inside(BLOCK, level);
+        return;
+    case ';':
+        step();
+        return;
+    case IF:
+        step();
+        parentheses();
+        body(guard, level);
+        if (tokens[at].id != ELSE)
+            return;
+        guard = at;
+        begin(at, level, false);
+        step();
+        if (tokens[at].id == IF && tokens[at].breaks == 0)
+            simple_statement(level);
+        else
+            body(guard, level);
+        return;
+    case FOR: case WHILE: case SWITCH:
+        step();
+        parentheses();
+        body(guard, level);
+        return;
+    case DO:
+        step();
+        body(guard, level);
+        if (tokens[at].id != WHILE)
+        {
+            fail(at, "a 'while' is missing");
+            return;
+        }
+        begin(at, level, false);
+        step();
+        parentheses();
+        if (tokens[at].id != ';')
+            fail(at, "a ';' is missing");
+        step();
+        return;
+    case DEFER:
+        step();
+        simple_statement(level);
+        return;
+    case CASE: case DEFAULT:
+        label(level);
+        return;
+    case ELSE: case '}':
+        fail(at, "this does not belong to a statement");
+        return;
+    }
+    if (tokens[at].kind == WORD && tokens[after(source, at)].id == ':')
+        label(level);
+    else
+        declaration(level, source->count - 1, false);
+}
+
+/* Find the shape of s, or an error in it. */
+export void find_shape(Source *s)
+{
+    source = s;
+    tokens = s->tokens;
+    match_brackets();
+    if (s->error)
+        return;
+    at = -1;
+    step();
+    while (tokens[at].kind != END)
+    {
+        begin(at, 0, true);
+        declaration(0, s->count - 1, true);
+    }
+}

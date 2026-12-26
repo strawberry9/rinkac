@@ -1,0 +1,47 @@
+// Four threads add up the four quarters of an array.
+import std;
+
+enum { COUNT = 4000000, THREADS = 4 };
+
+double values[COUNT];
+
+typedef struct
+{
+    const double[] part;              // what this thread adds up
+    double sum;                       // its result
+} Job;
+
+void *add_up(void *argument)
+{
+    Job *job = argument;
+
+    for (size_t i = 0; i < len(job->part); i++)
+        job->sum += job->part[i];
+    return NULL;
+}
+
+int main(void)
+{
+    pthread_t threads[THREADS];
+    Job jobs[THREADS];
+    double total = 0;
+
+    for (int i = 0; i < COUNT; i++)
+        values[i] = (i % 100) / 4.0;
+    for (int i = 0; i < THREADS; i++)
+    {
+        int from = i * (COUNT / THREADS);
+
+        jobs[i] = (Job){ values[from..from + COUNT / THREADS], 0 };
+        if (pthread_create(&threads[i], NULL, add_up, &jobs[i]) != 0)
+            return 1;
+    }
+    for (int i = 0; i < THREADS; i++)
+    {
+        pthread_join(threads[i], NULL);
+        printf("thread %v: %v\n", i, jobs[i].sum);
+        total += jobs[i].sum;
+    }
+    printf("total: %v\n", total);
+    return 0;
+}

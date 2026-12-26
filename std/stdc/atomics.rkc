@@ -1,0 +1,18 @@
+/* std::stdc::atomics - operations on objects that several threads use
+ *
+ * The object is an integer, a bool, an enumeration or a pointer of the usual
+ * type: it is how it is accessed that makes the access atomic.  Every
+ * operation is sequentially consistent.  All of them are part of the
+ * compiler, as they work for all these types:
+ *
+ *     atomic_load(p) : T
+ *     atomic_store(p, value)
+ *     atomic_exchange(p, value) : T               the old value
+ *     atomic_compare_exchange_strong(p, &expected, value) : bool
+ *         *p = value if *p == expected, else expected = *p; also _weak, which
+ *         here does the same
+ *     atomic_fetch_add(p, n) : T                  the old value; also _sub,
+ *                                                 _and, _or and _xor
+ *
+ * C's forms with a memory order are not here, as there is one order, nor is
+ * atomic_flag: that is a bool and atomic_exchange. */

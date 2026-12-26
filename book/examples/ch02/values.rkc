@@ -1,0 +1,12 @@
+// %v prints numbers, text and truth values alike.
+import std;
+
+int main(void)
+{
+    int year = 1989;
+    double third = 1.0 / 3;
+
+    printf("%v %v %v %v\n", year, third, "text", true);
+    printf("%d %f %s\n", year, third, "text");
+    return 0;
+}

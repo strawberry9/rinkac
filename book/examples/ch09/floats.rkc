@@ -1,0 +1,12 @@
+// Numbers with a fraction, by precision and by form.
+import std;
+
+int main(void)
+{
+    double pi = 3.14159265358979, avogadro = 6.02214076e23, tiny = 0.000012;
+
+    printf("[%f] [%.2f] [%10.4f] [%.0f]\n", pi, pi, pi, pi);
+    printf("[%e] [%.3e] [%g] [%g]\n", avogadro, avogadro, avogadro, tiny);
+    printf("[%v] [%v] [%v] [%v]\n", pi, avogadro, tiny, 0.1 + 0.2);
+    return 0;
+}

@@ -1,0 +1,3 @@
+width.rkc:7:21: error: '%s' reads text of any length, and the array that it goes to has 16 bytes: write the width that fits, '%15s'
+    if (scanf("%s", word) == 1)
+                    ^

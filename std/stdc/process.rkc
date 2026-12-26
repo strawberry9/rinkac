@@ -1,0 +1,84 @@
+/* std::stdc::process - ending the program and starting others */
+import std;
+import std::runtime::sys;
+import std::runtime::locks;
+
+export module command "process/command.rkc";
+export module failure "process/failure.rkc";
+export module quick "process/quick.rkc";
+
+export import std::stdc::process::command;
+export import std::stdc::process::failure;
+export import std::stdc::process::quick;
+
+export const int EXIT_SUCCESS = 0;
+export const int EXIT_FAILURE = 1;
+
+/* the environment, set by asm/start.s */
+extern char **__environ;
+char **__environ;
+
+typedef struct Block Block;
+struct Block
+{
+    Block *prev;
+    int n;
+    void (*f[510])(void);
+};
+
+void (*first[32])(void);
+int nfirst;
+Block *blocks;
+
+void (*exit_streams)(void);
+Monitor exiting;              /* for all this */
+
+export extern int atexit(void (*f)(void))
+{
+    Block *b;
+
+    enter(&exiting);
+    defer leave(&exiting);
+    if (nfirst < 32)
+    {
+        first[nfirst++] = f;
+        return 0;
+    }
+    if (!blocks || blocks->n == 510)
+    {
+        b = pages(sizeof *b);
+        if (!b)
+            return -1;
+        b->prev = blocks;
+        blocks = b;
+    }
+    blocks->f[blocks->n++] = f;
+    return 0;
+}
+
+export extern noreturn void exit(int status)
+{
+    enter(&exiting);          /* for ever: this thread ends the program */
+    /* handlers may register more handlers */
+    for (;;)
+    {
+        if (blocks && blocks->n)
+            (*blocks->f[--blocks->n])();
+        else if (blocks)
+            blocks = blocks->prev;
+        else if (nfirst)
+            (*first[--nfirst])();
+        else
+            break;
+    }
+    if (exit_streams)
+        (*exit_streams)();
+    _Exit(status);
+}
+
+/* End at once: no functions of atexit, and streams are not flushed. */
+export extern noreturn void _Exit(int status)
+{
+    for (;;)
+        sys1(SYS_EXIT_GROUP, status);
+}

@@ -1,0 +1,62 @@
+/* std::posix::clocks - precise time, and waiting for some of it to pass */
+import std;
+import std::runtime::sys;
+
+export struct timeval
+{
+    long tv_sec;
+    long tv_usec;                 /* millionths of a second */
+};
+
+/* The first is the time of day since 1970, which someone can set; the
+ * second runs evenly, to measure with.  The last two are processor time. */
+export const int CLOCK_REALTIME = 0, CLOCK_MONOTONIC = 1,
+    CLOCK_PROCESS_CPUTIME_ID = 2, CLOCK_THREAD_CPUTIME_ID = 3;
+
+export extern int clock_gettime(int clock, struct timespec *t)
+{
+    return (int)sysret(sys2(SYS_CLOCK_GETTIME, clock, (long)t));
+}
+export extern int clock_getres(int clock, struct timespec *t)
+{
+    return (int)sysret(sys2(SYS_CLOCK_GETRES, clock, (long)t));
+}
+
+/* The second argument is a relic, and has to be NULL. */
+export extern int gettimeofday(struct timeval *t, void *zone)
+{
+    struct timespec now;
+
+    if (clock_gettime(CLOCK_REALTIME, &now) < 0 || zone)
+        return -1;
+    t->tv_sec = now.tv_sec;
+    t->tv_usec = now.tv_nsec / 1000;
+    return 0;
+}
+
+/* Wait that long.  A signal ends it early, with -1; then the rest of the
+ * time is in *left, if that is not NULL. */
+export extern int nanosleep(const struct timespec *t, struct timespec *left)
+{
+    return (int)sysret(sys2(SYS_NANOSLEEP, (long)t, (long)left));
+}
+
+/* Returns the seconds that are left if a signal ends it early. */
+export extern unsigned sleep(unsigned seconds)
+{
+    struct timespec t = { 0, 0 }, left = { 0, 0 };
+
+    t.tv_sec = seconds;
+    if (nanosleep(&t, &left) == 0)
+        return 0;
+    return (unsigned)(left.tv_sec + (left.tv_nsec > 0));
+}
+
+export extern int usleep(unsigned us)
+{
+    struct timespec t = { 0, 0 };
+
+    t.tv_sec = us / 1000000;
+    t.tv_nsec = us % 1000000 * 1000;
+    return nanosleep(&t, NULL);
+}

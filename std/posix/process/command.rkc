@@ -1,0 +1,98 @@
+/* std::posix::process::command - a stream to or from a command */
+import std;
+import std::runtime::locks;
+import std::stdc::process::command::SHELL;
+
+typedef struct Running Running;
+struct Running
+{
+    FILE *stream;
+    int pid;
+    Running *next;
+};
+
+Running *running;
+int list;                     /* the lock for it */
+
+/* Run a command.  The stream reads what it writes if the mode is "r", and
+ * writes what it reads if that is "w".  pclose ends it. */
+export extern nodiscard FILE *popen(const char *command, const char *mode)
+{
+    int ends[2], mine, pid;
+    Running *r, *other;
+    const char *argv[4];
+
+    if ((mode[0] != 'r' && mode[0] != 'w') || mode[1])
+    {
+        errno = EINVAL;
+        return NULL;
+    }
+    mine = mode[0] == 'w';
+    r = malloc(sizeof *r);
+    if (!r)
+        return NULL;
+    if (pipe2(ends, O_CLOEXEC) < 0)
+    {
+        free(r);
+        return NULL;
+    }
+    r->stream = fdopen(ends[mine], mode);
+    pid = r->stream ? fork() : -1;
+    if (pid == 0)
+    {
+        /* the other end is the command's output or input */
+        if (ends[!mine] == !mine)
+            fcntl(!mine, F_SETFD, 0);
+        else
+            dup2(ends[!mine], !mine);
+        for (other = running; other; other = other->next)
+            close(fileno(other->stream));
+        argv[0] = SHELL;
+        argv[1] = "-c";
+        argv[2] = command;
+        argv[3] = NULL;
+        execv(SHELL, argv);
+        _exit(127);
+    }
+    close(ends[!mine]);
+    if (pid < 0)
+    {
+        if (r->stream)
+            fclose(r->stream);
+        else
+            close(ends[mine]);
+        free(r);
+        return NULL;
+    }
+    r->pid = pid;
+    acquire(&list);
+    r->next = running;
+    running = r;
+    release(&list);
+    return r->stream;
+}
+
+/* Close such a stream and wait for its command.  Returns the status. */
+export extern int pclose(FILE *f)
+{
+    Running **at, *r;
+    int status, done;
+
+    acquire(&list);
+    for (at = &running; *at && (*at)->stream != f; at = &(*at)->next) {}
+    r = *at;
+    if (r)
+        *at = r->next;
+    release(&list);
+    if (!r)
+    {
+        errno = ECHILD;
+        return -1;
+    }
+    fclose(f);
+    do
+        done = waitpid(r->pid, &status, 0);
+    while (done < 0 && errno == EINTR);
+    free(r);
+    return done < 0 ? -1 : status;
+}

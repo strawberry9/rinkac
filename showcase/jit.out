@@ -1,0 +1,50 @@
+x + 1
+    55 48 89 e5 48 89 f8 50 48 b8 01 00 00 00 00 00
+    00 00 48 89 c1 58 48 01 c8 5d c3
+    3 nodes, 47 bytes of code; f(3, 4) = 4
+    at 40401 points: the sum is 40401, and the two ways agree
+x * x + 3 * y
+    7 nodes, 71 bytes of code; f(3, 4) = 21
+    at 40401 points: the sum is 136016700, and the two ways agree
+(x - y) * (x + y) - (x * x - y * y)
+    15 nodes, 109 bytes of code; f(3, 4) = 0
+    at 40401 points: the sum is 0, and the two ways agree
+-x / 7 + y % 5 - x % -3
+    13 nodes, 183 bytes of code; f(3, 4) = 4
+    at 40401 points: the sum is 0, and the two ways agree
+x / y
+    3 nodes, 62 bytes of code; f(3, 4) = 0
+    at 40401 points: the sum is 0, 201 divide by 0, and the two ways agree
+if(x < y, y - x, if(x = y, 1000, x - y))
+    15 nodes, 132 bytes of code; f(3, 4) = 1
+    at 40401 points: the sum is 2907800, and the two ways agree
+if(y, x / y, 0) * y + if(y, x % y, x) = x
+    17 nodes, 185 bytes of code; f(3, 4) = 1
+    at 40401 points: the sum is 40401, and the two ways agree
+9223372036854775807 + x * 4611686018427387904 / -1
+    8 nodes, 109 bytes of code; f(3, 4) = -4611686018427387905
+    at 40401 points: the sum is 9223372036854735407, and the two ways agree
+((((((((x+1)*2+y)*3-x)*4+y)*5-x)*6+y)*7-x)*8+y)*9
+    33 nodes, 276 bytes of code; f(3, 4) = 2049084
+    at 40401 points: the sum is 14660714880, and the two ways agree
+
+What cannot be read:
+x + * y
+    x + * y
+        ^ a number, x, y, ( or if( is expected
+3 * (x + y
+    3 * (x + y
+              ^ a ) is missing
+x y
+    x y
+      ^ this does not belong to the formula
+if(x, 1)
+    if(x, 1)
+           ^ if(condition, then, else)
+99999999999999999999
+    99999999999999999999
+    ^ the number is too large
+
+if(x % 2 = 0, x / 2, 3 * x + 1), again and again from 27:
+    111 steps to 1, by way of 9232
+[exit 0]

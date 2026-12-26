@@ -1,0 +1,11 @@
+// One line from two calls, three lines from one, and some escapes.
+import std;
+
+int main(void)
+{
+    printf("Welcome ");
+    printf("to RinkaC!\n");
+    printf("One\nTwo\nThree\n");
+    printf("A tab\tin a line, \"quotation marks\", and a backslash: \\\n");
+    return 0;
+}

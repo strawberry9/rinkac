@@ -1,0 +1,3 @@
+mode.rkc:5:51: error: this is no mode to open a file in: 'r' reads, 'w' writes a new file, 'a' adds at the end, and a '+' after it does both
+    FILE *f = fopen("/tmp/rinkac-book-notes.txt", "rw");
+                                                  ^

@@ -1,0 +1,50 @@
+/* std::posix::process::resources - what a process has used, and how much it
+ * may */
+import std;
+import std::runtime::sys;
+
+export struct rlimit
+{
+    unsigned long rlim_cur;                /* it may raise this up to the next */
+    unsigned long rlim_max;
+};
+
+export const unsigned long RLIM_INFINITY = (unsigned long)-1;
+
+/* seconds of the processor; bytes of a file, of data, of the stack, and of
+ * the memory that is left behind by a program that fails; processes of the
+ * user; descriptors; bytes of memory that is locked, and of all */
+export const int RLIMIT_CPU = 0, RLIMIT_FSIZE = 1, RLIMIT_DATA = 2,
+    RLIMIT_STACK = 3, RLIMIT_CORE = 4, RLIMIT_NPROC = 6, RLIMIT_NOFILE = 7,
+    RLIMIT_MEMLOCK = 8, RLIMIT_AS = 9;
+
+export extern int getrlimit(int what, struct rlimit *to)
+{
+    return (int)sysret(sys2(SYS_GETRLIMIT, what, (long)to));
+}
+
+export extern int setrlimit(int what, const struct rlimit *to)
+{
+    return (int)sysret(sys2(SYS_SETRLIMIT, what, (long)to));
+}
+
+export struct rusage
+{
+    struct timeval ru_utime;            /* of the processor in the program, */
+    struct timeval ru_stime;            /* and in the system for it */
+    long ru_maxrss;               /* the most memory, in KiB */
+    long unused[3];
+    long ru_minflt, ru_majflt;    /* pages made, and read from a disk */
+    long ru_nswap;
+    long ru_inblock, ru_oublock;  /* reads and writes of a disk */
+    long ru_msgsnd, ru_msgrcv, ru_nsignals;
+    long ru_nvcsw, ru_nivcsw;     /* it waited, or had to make room */
+};
+
+/* this process, or those of its children that have ended */
+export const int RUSAGE_SELF = 0, RUSAGE_CHILDREN = -1;
+
+export extern int getrusage(int who, struct rusage *to)
+{
+    return (int)sysret(sys2(SYS_GETRUSAGE, who, (long)to));
+}

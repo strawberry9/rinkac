@@ -1,0 +1,20 @@
+import std;
+
+typedef struct Node Node;
+struct Node
+{
+    int value;
+    Node *next;
+};
+
+void release(Node *first)
+{
+    for (Node *p = first; p; p = p->next)
+        free(p);
+}
+
+int main(void)
+{
+    release(NULL);
+    return 0;
+}

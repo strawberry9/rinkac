@@ -1,0 +1,88 @@
+/* std::runtime::locks - what keeps threads apart, for std itself and
+ * std::posix::threads
+ *
+ * A lock is an int that is 0 when it is free, 1 when a thread has it, and 2
+ * when others may be waiting.  A thread only asks the system to wait or to
+ * wake another one if it has to. */
+import std;
+import std::runtime::sys;
+
+/* Has there ever been a second thread?  Until then std locks nothing. */
+export bool threaded;
+
+enum { WAIT = 128, WAKE = 129, WAIT_UNTIL = 137 | 256 };    /* private ones */
+
+/* Sleep while *at is `value`, until `end` by the clock if it isn't NULL.
+ * This may also return for no reason. */
+export int sleep_on(int *at, int value, const struct timespec *end)
+{
+    return -(int)sys6(SYS_FUTEX, (long)at, WAIT_UNTIL, value, (long)end, 0,
+                      0xffffffff);
+}
+
+export void wake(int *at, int count)
+{
+    sys3(SYS_FUTEX, (long)at, WAKE, count);
+}
+
+export void acquire(int *lock)
+{
+    int free = 0, i;
+
+    if (atomic_compare_exchange_strong(lock, &free, 1))
+        return;
+    /* who has it mostly gives it back at once: to look again a few times
+     * is less work than to sleep and to be woken */
+    for (i = 0; i < 64; i++)
+    {
+        asm("pause");
+        free = 0;
+        if (atomic_load(lock) == 0
+            && atomic_compare_exchange_strong(lock, &free, 1))
+            return;
+    }
+    while (atomic_exchange(lock, 2) != 0)
+        sleep_on(lock, 2, NULL);
+}
+
+export void release(int *lock)
+{
+    if (atomic_exchange(lock, 0) == 2)
+        wake(lock, 1);
+}
+
+/* The address of what the thread's register fs points to. */
+export void *this_thread(void)
+{
+    void *self;
+
+    asm("movq %fs:0, %rax", self = %rax);
+    return self;
+}
+
+/* A lock that its thread can take again. */
+export typedef struct
+{
+    int lock, depth;
+    void *owner;
+} Monitor;
+
+export void enter(Monitor *m)
+{
+    void *self = this_thread();
+
+    if (atomic_load(&m->owner) != self)
+    {
+        acquire(&m->lock);
+        atomic_store(&m->owner, self);
+    }
+    m->depth++;
+}
+
+export void leave(Monitor *m)
+{
+    if (m->depth == 0 || --m->depth > 0)
+        return;
+    atomic_store(&m->owner, NULL);
+    release(&m->lock);
+}

@@ -1,0 +1,18 @@
+import std;
+
+int main(void)
+{
+    int day = 6;
+
+    switch (day)
+    {
+    case 6:
+        printf("Saturday\n");
+    case 7:
+        printf("Sunday\n");
+        break;
+    default:
+        printf("a working day\n");
+    }
+    return 0;
+}

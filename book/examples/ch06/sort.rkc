@@ -1,0 +1,37 @@
+// Insertion sort, and a median.
+import std;
+
+void sort(int[] a)
+{
+    for (size_t i = 1; i < len(a); i++)
+    {
+        int card = a[i];
+        size_t place = i;
+
+        while (place > 0 && a[place - 1] > card)
+        {
+            a[place] = a[place - 1];  // make room
+            place--;
+        }
+        a[place] = card;
+    }
+}
+
+void print(const int[] a)
+{
+    for (size_t i = 0; i < len(a); i++)
+        printf("%v ", a[i]);
+    printf("\n");
+}
+
+int main(void)
+{
+    int ages[] = { 34, 7, 61, 19, 45, 7, 28, 52, 13 };
+
+    print(ages);
+    sort(ages);
+    print(ages);
+    printf("the youngest is %v, the oldest %v, the median %v\n", ages[0], ages[len(ages) - 1],
+           ages[len(ages) / 2]);
+    return 0;
+}

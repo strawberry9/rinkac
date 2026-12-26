@@ -1,0 +1,91 @@
+/* std::stdc::errors::messages - texts for Linux error numbers */
+import std;
+
+const char *const messages[] = {
+    "Success", "Operation not permitted", "No such file or directory",
+    "No such process", "Interrupted system call", "Input/output error",
+    "No such device or address", "Argument list too long",
+    "Exec format error", "Bad file descriptor", "No child processes",
+    "Resource temporarily unavailable", "Cannot allocate memory",
+    "Permission denied", "Bad address", "Block device required",
+    "Device or resource busy", "File exists", "Invalid cross-device link",
+    "No such device", "Not a directory", "Is a directory",
+    "Invalid argument", "Too many open files in system",
+    "Too many open files", "Inappropriate ioctl for device",
+    "Text file busy", "File too large", "No space left on device",
+    "Illegal seek", "Read-only file system", "Too many links",
+    "Broken pipe", "Numerical argument out of domain",
+    "Numerical result out of range", "Resource deadlock avoided",
+    "File name too long", "No locks available", "Function not implemented",
+    "Directory not empty", "Too many levels of symbolic links"
+};
+
+/* the ones that follow, as far as programs meet them */
+const struct
+{
+    int number;
+    const char *text;
+} more[] = {
+    { 42, "No message of desired type" },
+    { 43, "Identifier removed" },
+    { 67, "Link has been severed" },
+    { 71, "Protocol error" },
+    { 72, "Multihop attempted" },
+    { 74, "Bad message" },
+    { 75, "Value too large for defined data type" },
+    { 84, "Invalid or incomplete multibyte or wide character" },
+    { 88, "Socket operation on non-socket" },
+    { 89, "Destination address required" },
+    { 90, "Message too long" },
+    { 91, "Protocol wrong type for socket" },
+    { 92, "Protocol not available" },
+    { 93, "Protocol not supported" },
+    { 94, "Socket type not supported" },
+    { 95, "Operation not supported" },
+    { 96, "Protocol family not supported" },
+    { 97, "Address family not supported by protocol" },
+    { 98, "Address already in use" },
+    { 99, "Cannot assign requested address" },
+    { 100, "Network is down" },
+    { 101, "Network is unreachable" },
+    { 102, "Network dropped connection on reset" },
+    { 103, "Software caused connection abort" },
+    { 104, "Connection reset by peer" },
+    { 105, "No buffer space available" },
+    { 106, "Transport endpoint is already connected" },
+    { 107, "Transport endpoint is not connected" },
+    { 110, "Connection timed out" },
+    { 111, "Connection refused" },
+    { 113, "No route to host" },
+    { 114, "Operation already in progress" },
+    { 115, "Operation now in progress" },
+    { 116, "Stale file handle" },
+    { 122, "Disk quota exceeded" },
+    { 125, "Operation canceled" },
+    { 130, "Owner died" },
+    { 131, "State not recoverable" }
+};
+
+char unknown_error[40];
+
+export extern char *strerror(int n)
+{
+    if (n >= 0 && n < (int)len(messages))
+        return (char *)messages[n];
+    for (size_t i = 0; i < len(more); i++)
+        if (more[i].number == n)
+            return (char *)more[i].text;
+    sprintf(unknown_error, "Unknown error %d", n);
+    return unknown_error;
+}
+
+export extern void perror(const char *s)
+{
+    int e;
+
+    e = errno;
+    if (s && *s)
+        fprintf(stderr, "%s: %s\n", s, strerror(e));
+    else
+        fprintf(stderr, "%s\n", strerror(e));
+}

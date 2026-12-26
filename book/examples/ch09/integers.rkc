@@ -1,0 +1,15 @@
+// Whole numbers in several bases, widths and dresses.
+import std;
+
+int main(void)
+{
+    int n = 2024;
+    long far = 9460730472580800;      // a light year, in metres
+
+    printf("[%d] [%8d] [%-8d] [%08d] [%+d]\n", n, n, n, n, n);
+    printf("[%x] [%X] [%#x] [%o] [%b]\n", n, n, n, n, n);
+    printf("[%ld] [%lx]\n", far, far);
+    printf("[%c%c%c] [%5c]\n", 82, 'K', 67, '!');
+    printf("[%*d] [%-*d]\n", 6, n, 6, n);
+    return 0;
+}

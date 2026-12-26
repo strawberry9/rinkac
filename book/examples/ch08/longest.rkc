@@ -1,0 +1,18 @@
+// The longest line of the input.
+import std;
+
+int main(void)
+{
+    char line[200], longest[200] = "";
+    int lines = 0;
+
+    while (fgets(line, sizeof line, stdin))
+    {
+        line[strcspn(line, "\n")] = '\0';     // cut the end of the line off
+        lines++;
+        if (strlen(line) > strlen(longest))
+            strcpy(longest, line);
+    }
+    printf("%v lines, the longest has %v characters:\n%s\n", lines, strlen(longest), longest);
+    return 0;
+}

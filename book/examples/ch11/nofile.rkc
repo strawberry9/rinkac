@@ -1,0 +1,16 @@
+// Opening a file that is not there.
+import std;
+
+int main(void)
+{
+    const char *name = "/tmp/rinkac-book/no/such/file.txt";
+    FILE *f = fopen(name, "r");
+
+    if (!f)
+    {
+        printf("cannot open %s: %s\n", name, strerror(errno));
+        return 0;
+    }
+    fclose(f);
+    return 0;
+}

@@ -1,0 +1,754 @@
+/* std::stdc::io::format - printf and its family */
+import std;
+import std::runtime::digits::decimal_digits;
+import std::runtime::digits::MAX_DIGITS;
+import std::runtime::utf8::utf8_put;
+
+enum { MINUS = 1, PLUS = 2, SPACE = 4, SHARP = 8, ZERO = 16 };
+
+typedef struct
+{
+    FILE *f;
+    long count;
+    int failed;
+    /* to empty a full buffer: a pointer, so that printing into a string does
+     * not need the functions that write files */
+    size_t (*write)(FILE *, const char *, size_t);
+} Out;
+
+typedef struct
+{
+    int flags, width, prec;   /* prec is -1 if absent */
+    int size, conv;           /* size: 0, 'b' for hh, 'h', 'l' or 'L' */
+} Spec;
+
+void put(Out *o, const char *s, size_t n)
+{
+    FILE *f;
+    size_t k;
+
+    if (n == 0)
+        return;
+    f = o->f;
+    if (f->flags & F_STR)             /* size is the room that is left */
+    {
+        k = n < (size_t)f->size ? n : (size_t)f->size;
+        memcpy(f->pos, s, k);
+        f->pos += k;
+        f->size -= k;
+    }
+    else if ((f->flags & F_WR) && f->mode == _IOFBF
+             && n <= (size_t)(f->end - f->pos))
+    {
+        memcpy(f->pos, s, n);
+        f->pos += n;
+    }
+    else if (o->write(f, s, n) != n)
+    {
+        o->failed = 1;
+    }
+    o->count += (long)n;
+}
+
+void pad(Out *o, int c, long n)
+{
+    char s[64];
+
+    if (n <= 0)
+        return;
+    memset(s, c, sizeof s);
+    for (; n > (long)sizeof s; n -= (long)sizeof s)
+        put(o, s, sizeof s);
+    put(o, s, (size_t)n);
+}
+
+/* Print prefix, zeros and body, justified in the field. */
+void field(Out *o, const Spec *sp, const char *prefix, long zeros,
+         const char *body, size_t n)
+{
+    long fill;
+    size_t k;
+
+    k = *prefix ? strlen(prefix) : 0;
+    fill = sp->width - (long)k - zeros - (long)n;
+    if (!(sp->flags & MINUS))
+        pad(o, ' ', fill);
+    put(o, prefix, k);
+    pad(o, '0', zeros);
+    put(o, body, n);
+    if (sp->flags & MINUS)
+        pad(o, ' ', fill);
+}
+
+const char *sign_of(int neg, int flags)
+{
+    return neg ? "-" : flags & PLUS ? "+" : flags & SPACE ? " " : "";
+}
+
+/* Write the digits of v so that they end at p; returns their start. */
+char *decimal(char *p, unsigned long v)
+{
+    const char pairs[] =
+        "00010203040506070809101112131415161718192021222324"
+        "25262728293031323334353637383940414243444546474849"
+        "50515253545556575859606162636465666768697071727374"
+        "75767778798081828384858687888990919293949596979899";
+    const char *q;
+    unsigned u;
+
+    while (v > UINT_MAX)
+    {
+        q = pairs + v % 100 * 2;
+        v /= 100;
+        *--p = q[1];
+        *--p = q[0];
+    }
+    for (u = (unsigned)v; u >= 100; u /= 100)
+    {
+        q = pairs + u % 100 * 2;
+        *--p = q[1];
+        *--p = q[0];
+    }
+    if (u >= 10)
+    {
+        *--p = (char)('0' + u % 10);
+        u /= 10;
+    }
+    if (u)
+        *--p = (char)('0' + u);
+    return p;
+}
+
+void integer(Out *o, const Spec *sp, unsigned long v, int neg)
+{
+    enum { ROOM = 40 };               /* for padding, besides the digits */
+    char s[ROOM + 64], *p, *end;
+    const char *digits, *prefix;
+    int shift;
+    long n, k, zeros;
+
+    prefix = "";
+    end = p = s + sizeof s;
+    if (sp->conv == 'd' || sp->conv == 'u')
+    {
+        p = decimal(p, v);
+        if (sp->conv == 'd')
+            prefix = sign_of(neg, sp->flags);
+    }
+    else
+    {
+        shift = sp->conv == 'o' ? 3 : sp->conv == 'b' ? 1 : 4;
+        digits = sp->conv == 'X' ? "0123456789ABCDEF" : "0123456789abcdef";
+        if (sp->conv == 'p')
+            prefix = sign_of(neg, sp->flags);
+        if (shift == 1 && v && (sp->flags & SHARP))
+            prefix = "0b";
+        if (shift == 4 && v && ((sp->flags & SHARP) || sp->conv == 'p'))
+            prefix = sp->conv == 'X' ? "0X" : "0x";
+        for (; v; v >>= shift)
+            *--p = digits[v & ((1 << shift) - 1)];
+    }
+    n = end - p;
+    k = !prefix[0] ? 0 : prefix[1] ? 2 : 1;
+    zeros = (sp->prec < 0 ? 1 : sp->prec) - n;
+    if (sp->conv == 'o' && (sp->flags & SHARP) && zeros <= 0)
+        zeros = 1;
+    if (sp->prec < 0 && (sp->flags & (ZERO | MINUS)) == ZERO
+        && zeros < sp->width - k - n)
+        zeros = sp->width - k - n;
+    if (zeros < 0)
+        zeros = 0;
+    if (sp->width <= n && zeros + k == 0)
+    {
+        put(o, p, (size_t)n);
+        return;
+    }
+    if (zeros + k > ROOM || sp->width > ROOM || (sp->flags & MINUS))
+    {
+        field(o, sp, prefix, zeros, p, (size_t)n);
+        return;
+    }
+    /* it all fits in front of the digits */
+    while (zeros-- > 0)
+        *--p = '0';
+    if (k == 2)
+        *--p = prefix[1];
+    if (k)
+        *--p = prefix[0];
+    while (end - p < sp->width)
+        *--p = ' ';
+    put(o, p, (size_t)(end - p));
+}
+
+/* Round to `keep` digits, half to even; d holds all digits exactly. */
+int round_digits(char *d, int n, long keep, int *exp)
+{
+    int up, i;
+
+    if (keep >= n)
+        return n;
+    if (keep < 0)
+        return 0;
+    up = d[keep] > '5'
+        || (d[keep] == '5'
+            && (n > keep + 1 || (keep > 0 && (d[keep - 1] & 1))));
+    n = (int)keep;
+    if (up)
+    {
+        for (i = n - 1; i >= 0 && d[i] == '9'; i--) {}
+        if (i < 0)
+        {
+            d[0] = '1';
+            ++*exp;
+            return 1;
+        }
+        d[i]++;
+        n = i + 1;
+    }
+    while (n > 0 && d[n - 1] == '0')
+        n--;
+    return n;
+}
+
+/* Digits for the places 10^from down to 10^to. */
+void places(Out *o, const char *d, int n, int exp, long from, long to)
+{
+    long first, last;
+
+    if (from < to)
+        return;
+    if (from > exp)                   /* zeros before the first digit */
+    {
+        first = exp > to - 1 ? exp : to - 1;
+        pad(o, '0', from - first);
+        from = first;
+    }
+    if (from < to)
+        return;
+    first = exp - from;
+    last = exp - to + 1;              /* one past */
+    if (first < n)
+        put(o, d + first, (size_t)((last < n ? last : n) - first));
+    if (last > n)
+        pad(o, '0', last - (first > n ? first : n));
+}
+
+/* The form 0x1.8p+1: the first digit is 1, or for an f80 8 to f,
+ * which is how its 64 bits divide into digits. */
+void hexadecimal(Out *o, const Spec *sp, const char *prefix, unsigned long m, int e)
+{
+    char lead[8], frac[16], tail[8];
+    const char *digits;
+    unsigned long rest, kept;
+    long prec, len, fill;
+    int n, i, first, point;
+
+    digits = sp->conv == 'A' ? "0123456789ABCDEF" : "0123456789abcdef";
+    if (m == 0)
+    {
+        first = e = 0;
+    }
+    else
+    {
+        for (; !(m >> 63); e--)
+            m <<= 1;
+        first = sp->size == 'L' ? 4 : 1;
+        e += 1 - first;
+    }
+    rest = first == 4 ? m << 4 : m << 1;
+    kept = first ? m >> (64 - first) : 0;
+    prec = sp->prec;
+    if (prec >= 0 && prec < 16)       /* round to even */
+    {
+        if (prec > 0)
+        {
+            kept = kept << (4 * prec) | rest >> (64 - 4 * prec);
+            rest <<= 4 * prec;
+        }
+        if (rest > 1UL << 63 || (rest == 1UL << 63 && (kept & 1)))
+            kept++;
+        rest = prec > 0 ? kept << (64 - 4 * prec) : 0;
+        kept >>= 4 * prec;
+        if (kept == 16)
+        {
+            kept = 1;
+            e += 4;
+        }
+    }
+    for (n = 0; rest; rest <<= 4)
+        frac[n++] = digits[rest >> 60];
+    if (prec < 0)
+        prec = n;
+    point = prec > 0 || (sp->flags & SHARP);
+    i = 0;
+    while (*prefix)
+        lead[i++] = *prefix++;
+    lead[i++] = '0';
+    lead[i++] = sp->conv == 'A' ? 'X' : 'x';
+    len = i + 1 + point + prec;
+    first = (int)sizeof tail;
+    fill = e < 0 ? -(long)e : e;
+    do
+        tail[--first] = (char)('0' + fill % 10);
+    while ((fill /= 10) != 0);
+    tail[--first] = e < 0 ? '-' : '+';
+    tail[--first] = sp->conv == 'A' ? 'P' : 'p';
+    fill = sp->width - len - ((long)sizeof tail - first);
+    if (!(sp->flags & (MINUS | ZERO)))
+        pad(o, ' ', fill);
+    put(o, lead, (size_t)i);
+    if ((sp->flags & (MINUS | ZERO)) == ZERO)
+        pad(o, '0', fill);
+    put(o, &digits[kept], 1);
+    if (point)
+        put(o, ".", 1);
+    put(o, frac, (size_t)n);
+    pad(o, '0', prec - n);
+    put(o, tail + first, sizeof tail - (size_t)first);
+    if (sp->flags & MINUS)
+        pad(o, ' ', fill);
+}
+
+void floating(Out *o, Spec *sp, f80 v)
+{
+    char d[MAX_DIGITS];
+    char tail[16];
+    const char *prefix;
+    int n, exp, conv, neg, style, x, i;
+    long prec, len, fill;
+    unsigned long m;
+    unsigned short se;
+
+    memcpy(&se, (char *)&v + 8, 2);
+    neg = se >> 15;
+    prefix = sign_of(neg, sp->flags);
+    conv = tolower(sp->conv);
+    if ((se & 0x7fff) == 0x7fff)
+    {
+        memcpy(&m, &v, 8);
+        field(o, sp, prefix, 0,
+              m << 1 ? isupper(sp->conv) ? "NAN" : "nan"
+              : isupper(sp->conv) ? "INF" : "inf", 3);
+        return;
+    }
+    if (conv == 'a')
+    {
+        memcpy(&m, &v, 8);
+        se &= 0x7fff;
+        hexadecimal(o, sp, prefix, m, (se ? se : 1) - 16383);
+        return;
+    }
+    prec = sp->prec < 0 ? 6 : sp->prec;
+    n = decimal_digits(neg ? -v : v, d, &exp);
+    style = conv;
+    if (conv == 'g')
+    {
+        if (prec == 0)
+            prec = 1;
+        n = round_digits(d, n, prec, &exp);
+        if (exp < -4 || exp >= prec)
+        {
+            style = 'e';
+            prec--;
+        }
+        else
+        {
+            style = 'f';
+            prec -= 1 + exp;
+        }
+        if (!(sp->flags & SHARP))     /* drop trailing zeros */
+        {
+            len = style == 'e' ? n - 1 : (long)n - 1 - exp;
+            if (len < 0)
+                len = 0;
+            if (prec > len)
+                prec = len;
+        }
+    }
+    else if (conv == 'e')
+    {
+        n = round_digits(d, n, prec + 1, &exp);
+    }
+    else
+    {
+        n = round_digits(d, n, exp + 1 + prec, &exp);
+    }
+    if (n == 0)
+        exp = 0;
+    tail[0] = 0;
+    if (style == 'e')
+    {
+        x = exp < 0 ? -exp : exp;
+        i = 0;
+        tail[i++] = isupper(sp->conv) ? 'E' : 'e';
+        tail[i++] = exp < 0 ? '-' : '+';
+        if (x >= 1000)
+            tail[i++] = (char)('0' + x / 1000);
+        if (x >= 100)
+            tail[i++] = (char)('0' + x / 100 % 10);
+        tail[i++] = (char)('0' + x / 10 % 10);
+        tail[i++] = (char)('0' + x % 10);
+        tail[i] = 0;
+        len = 1;
+    }
+    else
+    {
+        len = exp > 0 ? exp + 1 : 1;
+    }
+    x = prec > 0 || (sp->flags & SHARP);
+    len += prec + x + (long)strlen(tail);
+    fill = sp->width - len - (long)strlen(prefix);
+    if (!(sp->flags & (MINUS | ZERO)))
+        pad(o, ' ', fill);
+    put(o, prefix, strlen(prefix));
+    if ((sp->flags & (MINUS | ZERO)) == ZERO)
+        pad(o, '0', fill);
+    if (style == 'e')
+    {
+        places(o, d, n, exp, exp, exp);
+        if (x)
+            put(o, ".", 1);
+        places(o, d, n, exp, (long)exp - 1, exp - prec);
+        put(o, tail, strlen(tail));
+    }
+    else
+    {
+        places(o, d, n, exp, exp > 0 ? exp : 0, 0);
+        if (x)
+            put(o, ".", 1);
+        places(o, d, n, exp, -1, -prec);
+    }
+    if (sp->flags & MINUS)
+        pad(o, ' ', fill);
+}
+
+int number(const char **fmt)
+{
+    int n;
+
+    for (n = 0; **fmt >= '0' && **fmt <= '9'; ++*fmt)
+        if (n < INT_MAX / 10)
+            n = n * 10 + (**fmt - '0');
+    return n;
+}
+
+void store_count(const Spec *sp, void *p, long n)
+{
+    if (sp->size == 'b')
+        *(signed char *)p = (signed char)n;
+    else if (sp->size == 'h')
+        *(short *)p = (short)n;
+    else if (sp->size == 'l')
+        *(long *)p = n;
+    else
+        *(int *)p = (int)n;
+}
+
+/* Parse a length modifier.  Everything of 64 bits is a long. */
+int length_modifier(const char **fmt)
+{
+    int c;
+
+    c = **fmt;
+    switch (c)
+    {
+    case 'h':
+    case 'l':
+        if (*++*fmt == c)
+        {
+            ++*fmt;
+            return c == 'h' ? 'b' : 'l';
+        }
+        return c;
+    case 'L':
+        ++*fmt;
+        return c;
+    case 'j':
+    case 'z':
+    case 't':
+        ++*fmt;
+        return 'l';
+    }
+    return 0;
+}
+
+/* Print at most `most` wide characters as UTF-8.  The width and the precision
+ * count bytes, and no character is cut into pieces. */
+void wide_text(Out *o, const Spec *sp, const wchar_t *s, size_t most)
+{
+    size_t n, bytes, size;
+    long fill;
+    char b[4];
+
+    for (n = bytes = 0; n < most && (s[n] || sp->conv == 'c'); n++)
+    {
+        size = utf8_put(b, (unsigned)s[n]);
+        if (size == 0)
+        {
+            errno = EILSEQ;
+            o->failed = 1;
+            return;
+        }
+        if (sp->prec >= 0 && bytes + size > (size_t)sp->prec)
+            break;
+        bytes += size;
+    }
+    fill = sp->width - (long)bytes;
+    if (!(sp->flags & MINUS))
+        pad(o, ' ', fill);
+    for (size_t i = 0; i < n; i++)
+        put(o, b, utf8_put(b, (unsigned)s[i]));
+    if (sp->flags & MINUS)
+        pad(o, ' ', fill);
+}
+
+void format(Out *o, const char *fmt, va_list ap)
+{
+    const char *p, *s;
+    Spec sp;
+    long v;
+    unsigned long u;
+    char c;
+    size_t n;
+    wchar_t wide[1];
+
+    for (;;)
+    {
+        for (p = fmt; *fmt && *fmt != '%'; fmt++) {}
+        put(o, p, (size_t)(fmt - p));
+        if (!*fmt)
+            return;
+        fmt++;
+        sp.flags = 0;
+        for (; *fmt <= '0'; fmt++)    /* all the flags are below '1' */
+        {
+            if (*fmt == '-')
+                sp.flags |= MINUS;
+            else if (*fmt == '+')
+                sp.flags |= PLUS;
+            else if (*fmt == ' ')
+                sp.flags |= SPACE;
+            else if (*fmt == '#')
+                sp.flags |= SHARP;
+            else if (*fmt == '0')
+                sp.flags |= ZERO;
+            else
+                break;
+        }
+        if (*fmt == '*')
+        {
+            fmt++;
+            sp.width = va_arg(ap, int);
+            if (sp.width < 0)
+            {
+                sp.flags |= MINUS;
+                sp.width = -sp.width;
+            }
+        }
+        else
+        {
+            sp.width = number(&fmt);
+        }
+        sp.prec = -1;
+        if (*fmt == '.')
+        {
+            fmt++;
+            if (*fmt == '*')
+            {
+                fmt++;
+                sp.prec = va_arg(ap, int);
+            }
+            else
+            {
+                sp.prec = number(&fmt);
+            }
+        }
+        sp.size = length_modifier(&fmt);
+        sp.conv = *fmt;
+        if (!*fmt)
+            return;
+        fmt++;
+        switch (sp.conv)
+        {
+        case 'd':
+        case 'i':
+            sp.conv = 'd';
+            v = sp.size == 'l' ? va_arg(ap, long) : va_arg(ap, int);
+            if (sp.size == 'h')
+                v = (short)v;
+            else if (sp.size == 'b')
+                v = (signed char)v;
+            integer(o, &sp, v < 0 ? -(unsigned long)v : (unsigned long)v, v < 0);
+            break;
+        case 'o': case 'u': case 'x': case 'X': case 'b':
+            u = sp.size == 'l' ? va_arg(ap, unsigned long) : va_arg(ap, unsigned);
+            if (sp.size == 'h')
+                u = (unsigned short)u;
+            else if (sp.size == 'b')
+                u = (char)u;
+            integer(o, &sp, u, 0);
+            break;
+        case 'p':
+            u = (unsigned long)va_arg(ap, void *);
+            if (u)
+                integer(o, &sp, u, 0);
+            else
+                field(o, &sp, "", 0, "(nil)", 5);
+            break;
+        case 'c':
+            if (sp.size == 'l')
+            {
+                wide[0] = va_arg(ap, wchar_t);
+                sp.prec = -1;
+                wide_text(o, &sp, wide, 1);
+                if (o->failed)
+                    return;
+                break;
+            }
+            c = (char)va_arg(ap, int);
+            field(o, &sp, "", 0, &c, 1);
+            break;
+        case 's':
+            s = va_arg(ap, const char *);
+            if (s && sp.size == 'l')
+            {
+                wide_text(o, &sp, (const wchar_t *)s, SIZE_MAX);
+                if (o->failed)
+                    return;
+                break;
+            }
+            if (!s)
+                s = "(null)";
+            if (sp.prec < 0)
+                n = strlen(s);
+            else
+                for (n = 0; n < (size_t)sp.prec && s[n]; n++) {}
+            field(o, &sp, "", 0, s, n);
+            break;
+        case 'n':
+            store_count(&sp, va_arg(ap, void *), o->count);
+            break;
+        case 'e': case 'E': case 'f': case 'F': case 'g': case 'G':
+        case 'a': case 'A':
+            floating(o, &sp, sp.size == 'L' ? va_arg(ap, f80)
+                     : va_arg(ap, double));
+            break;
+        case '%':
+            put(o, "%", 1);
+            break;
+        default:                      /* undefined: show it as it is */
+            put(o, p + (size_t)(fmt - p) - 1, 1);
+        }
+    }
+}
+
+export extern int vfprintf(FILE *f, const char *fmt, va_list ap)
+{
+    Out o;
+    char temp[512];
+
+    o.f = f;
+    o.count = 0;
+    o.failed = 0;
+    o.write = write_bytes;
+    begin(f);
+    defer end(f);
+    if (f->mode == _IONBF && !(f->flags & F_STR))
+    {
+        /* lend it a buffer, to write the result in one piece */
+        if (f->flags & (F_RD | F_WR))
+            flush_stream(f);
+        f->flags &= ~F_WR;
+        f->mode = _IOFBF;
+        f->buf = temp;
+        f->size = sizeof temp;
+        format(&o, fmt, ap);
+        if ((f->flags & F_WR) && flush_stream(f) != 0)
+            o.failed = 1;
+        f->flags &= ~F_WR;
+        f->mode = _IONBF;
+        f->buf = f->pos = f->end = NULL;
+        f->size = 0;
+    }
+    else
+    {
+        format(&o, fmt, ap);
+    }
+    return o.failed || o.count > INT_MAX ? -1 : (int)o.count;
+}
+
+/* Print into s, but no more than `room` characters and a final 0. */
+int print_string(char *s, size_t room, const char *fmt, va_list ap)
+{
+    FILE f;
+    Out o = { &f };
+
+    f.flags = F_STR;                  /* nothing looks at the rest */
+    f.pos = s;
+    f.size = room;
+    format(&o, fmt, ap);
+    *f.pos = 0;
+    return o.failed || o.count > INT_MAX ? -1 : (int)o.count;
+}
+
+export extern int vsprintf(char *s, const char *fmt, va_list ap)
+{
+    return print_string(s, SIZE_MAX, fmt, ap);
+}
+
+export extern int vsnprintf(char *s, size_t n, const char *fmt, va_list ap)
+{
+    char none[1];
+
+    return n ? print_string(s, n - 1, fmt, ap)
+        : print_string(none, 0, fmt, ap);
+}
+
+export extern int vprintf(const char *fmt, va_list ap)
+{
+    return vfprintf(stdout, fmt, ap);
+}
+
+export extern int fprintf(FILE *f, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vfprintf(f, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+export extern int printf(const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vfprintf(stdout, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+export extern int sprintf(char *s, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+
+    va_start(ap, fmt);
+    n = vsprintf(s, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+export extern int snprintf(char *s, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    int k;
+
+    va_start(ap, fmt);
+    k = vsnprintf(s, n, fmt, ap);
+    va_end(ap);
+    return k;
+}

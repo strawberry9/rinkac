@@ -1,0 +1,117 @@
+/* std::posix::sockets - talking to other processes and computers
+ *
+ * A socket is a descriptor, so read, write, poll and close of
+ * std::posix::files work on it.  Functions return -1 and set errno when they
+ * fail. */
+import std;
+import std::runtime::sys;
+
+export module addresses "sockets/addresses.rkc";
+export module lookup "sockets/lookup.rkc";
+
+export import std::posix::sockets::addresses;
+export import std::posix::sockets::lookup;
+
+/* kinds; the last two can be added to one of the others */
+export const int SOCK_STREAM = 1, SOCK_DGRAM = 2, SOCK_NONBLOCK = 0o4000,
+    SOCK_CLOEXEC = 0o2000000;
+
+export const int SOL_SOCKET = 1, IPPROTO_IP = 0, IPPROTO_TCP = 6,
+    IPPROTO_UDP = 17, IPPROTO_IPV6 = 41;
+export const int SO_REUSEADDR = 2, SO_ERROR = 4, SO_BROADCAST = 6,
+    SO_SNDBUF = 7, SO_RCVBUF = 8, SO_KEEPALIVE = 9, SO_REUSEPORT = 15,
+    SO_RCVTIMEO = 20, SO_SNDTIMEO = 21, TCP_NODELAY = 1, IPV6_V6ONLY = 26;
+export const int SHUT_RD = 0, SHUT_WR = 1, SHUT_RDWR = 2;
+export const int MSG_PEEK = 2, MSG_DONTWAIT = 64, MSG_WAITALL = 256,
+    MSG_NOSIGNAL = 0x4000;
+export const int SOMAXCONN = 4096;
+
+export extern nodiscard int socket(int family, int kind, int protocol)
+{
+    return (int)sysret(sys3(SYS_SOCKET, family, kind, protocol));
+}
+
+/* Two sockets connected with each other; the family is AF_UNIX. */
+export extern int socketpair(int family, int kind, int protocol,
+                            int *ends)
+{
+    return (int)sysret(sys4(SYS_SOCKETPAIR, family, kind, protocol,
+                            (long)ends));
+}
+
+export extern int bind(int fd, const struct sockaddr *a, unsigned size)
+{
+    return (int)sysret(sys3(SYS_BIND, fd, (long)a, size));
+}
+export extern int listen(int fd, int waiting)
+{
+    return (int)sysret(sys2(SYS_LISTEN, fd, waiting));
+}
+
+/* Wait for someone to connect; returns a socket to talk to them.  Who it is
+ * comes in *a, which has *size bytes, unless that is NULL. */
+export extern nodiscard int accept(int fd, struct sockaddr *a, unsigned *size)
+{
+    return (int)sysret(sys3(SYS_ACCEPT, fd, (long)a, (long)size));
+}
+
+/* The same with SOCK_NONBLOCK or SOCK_CLOEXEC for the new socket. */
+export extern nodiscard int accept4(int fd, struct sockaddr *a, unsigned *size,
+                                   int flags)
+{
+    return (int)sysret(sys4(SYS_ACCEPT4, fd, (long)a, (long)size, flags));
+}
+
+export extern int connect(int fd, const struct sockaddr *a, unsigned size)
+{
+    return (int)sysret(sys3(SYS_CONNECT, fd, (long)a, size));
+}
+
+/* Say that nothing more will be written, read, or either. */
+export extern int shutdown(int fd, int how)
+{
+    return (int)sysret(sys2(SYS_SHUTDOWN, fd, how));
+}
+
+export extern ptrdiff_t send(int fd, const void *p, size_t n, int flags)
+{
+    return sendto(fd, p, n, flags, NULL, 0);
+}
+export extern ptrdiff_t sendto(int fd, const void *p, size_t n, int flags,
+                        const struct sockaddr *a, unsigned size)
+{
+    return sysret(sys6(SYS_SENDTO, fd, (long)p, (long)n, flags, (long)a, size));
+}
+
+export extern nodiscard ptrdiff_t recv(int fd, void *p, size_t n, int flags)
+{
+    return recvfrom(fd, p, n, flags, NULL, NULL);
+}
+export extern nodiscard ptrdiff_t recvfrom(int fd, void *p, size_t n, int flags,
+                                    struct sockaddr *a, unsigned *size)
+{
+    return sysret(sys6(SYS_RECVFROM, fd, (long)p, (long)n, flags, (long)a,
+                       (long)size));
+}
+
+export extern int setsockopt(int fd, int level, int option, const void *value,
+                            unsigned size)
+{
+    return (int)sysret(sys6(SYS_SETSOCKOPT, fd, level, option, (long)value,
+                            size, 0));
+}
+export extern int getsockopt(int fd, int level, int option, void *value,
+                            unsigned *size)
+{
+    return (int)sysret(sys6(SYS_GETSOCKOPT, fd, level, option, (long)value,
+                            (long)size, 0));
+}
+
+export extern int getsockname(int fd, struct sockaddr *a, unsigned *size)
+{
+    return (int)sysret(sys3(SYS_GETSOCKNAME, fd, (long)a, (long)size));
+}
+export extern int getpeername(int fd, struct sockaddr *a, unsigned *size)
+{
+    return (int)sysret(sys3(SYS_GETPEERNAME, fd, (long)a, (long)size));
+}

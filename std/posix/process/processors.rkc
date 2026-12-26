@@ -1,0 +1,70 @@
+/* std::posix::process::processors - which processors a thread may run on
+ *
+ * This is not of POSIX but of Linux.  A set has a bit for each processor.  C
+ * has macros for the operations on sets; they are not in glibc under their
+ * names, so the programs linked with that get them from libtext.a. */
+import std;
+import std::runtime::sys;
+
+export const int CPU_SETSIZE = 1024;
+
+export typedef struct { unsigned long bits[CPU_SETSIZE / 64]; } cpu_set_t;
+
+export void CPU_ZERO(cpu_set_t *set)
+{
+    memset(set, 0, sizeof *set);
+}
+
+/* A number that is too large for a set is in none, as in C. */
+export void CPU_SET(int cpu, cpu_set_t *set)
+{
+    if (cpu >= 0 && cpu < CPU_SETSIZE)
+        set->bits[cpu / 64] |= (unsigned long)1 << cpu % 64;
+}
+
+export void CPU_CLR(int cpu, cpu_set_t *set)
+{
+    if (cpu >= 0 && cpu < CPU_SETSIZE)
+        set->bits[cpu / 64] &= ~((unsigned long)1 << cpu % 64);
+}
+
+export int CPU_ISSET(int cpu, const cpu_set_t *set)
+{
+    return cpu >= 0 && cpu < CPU_SETSIZE
+        ? (int)(set->bits[cpu / 64] >> cpu % 64 & 1) : 0;
+}
+
+export int CPU_COUNT(const cpu_set_t *set)
+{
+    int i, n = 0;
+
+    for (i = 0; i < CPU_SETSIZE / 64; i++)
+        n += count_ones(set->bits[i]);
+    return n;
+}
+
+/* The processors for a thread, by its number in the system: 0 is the one that
+ * calls this.  CPU_COUNT of them is how many threads can run at once. */
+export extern int sched_getaffinity(int id, size_t size, cpu_set_t *to)
+{
+    long n = sysret(sys3(SYS_SCHED_GETAFFINITY, id, (long)size, (long)to));
+
+    if (n < 0)
+        return -1;
+    memset((char *)to + n, 0, size - (size_t)n);
+    return 0;
+}
+
+export extern int sched_setaffinity(int id, size_t size,
+                                   const cpu_set_t *set)
+{
+    return (int)sysret(sys3(SYS_SCHED_SETAFFINITY, id, (long)size, (long)set));
+}
+
+/* The processor that runs this thread, which may be another one soon. */
+export extern int sched_getcpu(void)
+{
+    unsigned cpu = 0;
+
+    return sysret(sys3(SYS_GETCPU, (long)&cpu, 0, 0)) < 0 ? -1 : (int)cpu;
+}

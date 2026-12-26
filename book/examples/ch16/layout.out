@@ -1,0 +1,5 @@
+Loose:  24 bytes, value at 8, flag at 16
+Tidy:   16 bytes, value at 0, flag at 9
+Packed: 10 bytes, value at 1, flag at 9
+a double is aligned to 8, an int to 4, a Packed to 1
+11223344 lies in memory as 44 33 22 11

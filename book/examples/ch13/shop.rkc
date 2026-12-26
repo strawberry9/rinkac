@@ -1,0 +1,21 @@
+// The root of the program: it names the other files.
+import std;
+
+module money "shop/money.rkc";
+module stock "shop/stock.rkc";
+
+import stock;
+
+int main(void)
+{
+    money::Cents total = 0;
+
+    total += sell("tea", 3);
+    total += sell("mugs", 2);
+    total += sell("spoons", 1);       // there are none
+    total += sell("tea", 40);         // there is not that much
+    printf("to pay: ");
+    money::print(money::with_tax(total));
+    printf("\n%v packets of tea are left\n", in_stock("tea"));
+    return 0;
+}

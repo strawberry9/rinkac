@@ -1,0 +1,18 @@
+// Text that is a number, and text that is not.
+import std;
+
+int main(void)
+{
+    const char *const inputs[] = { "42", "-7", "12abc", "", "99999999999" };
+
+    for (int i = 0; i < len(inputs); i++)
+    {
+        int n = 0;
+
+        if (parse_int(string_slice(inputs[i]), &n))
+            printf("\"%s\" is the number %v\n", inputs[i], n);
+        else
+            printf("\"%s\" is not an int; atoi would have said %v\n", inputs[i], atoi(inputs[i]));
+    }
+    return 0;
+}

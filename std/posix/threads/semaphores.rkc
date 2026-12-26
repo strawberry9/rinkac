@@ -1,0 +1,99 @@
+/* std::posix::threads::semaphores - a number that threads wait for
+ *
+ * sem_post adds 1 to it, and sem_wait takes 1 away, but waits while it is 0.
+ * Unlike the functions for threads, these return -1 and set errno. */
+import std;
+import std::runtime::locks;
+
+/* As large as that of the C library.  The number is in the lower half, and
+ * above it how many threads wait: a thread that has changed it need not look
+ * at it again, as another one may have done away with it by then. */
+export typedef struct { unsigned long state, unused[3]; } sem_t;
+
+const unsigned long WAITING = (unsigned long)1 << 32;
+
+export const int SEM_VALUE_MAX = INT_MAX;
+
+int failed(int why)
+{
+    errno = why;
+    return -1;
+}
+
+/* `shared` says whether other processes use it, and has to be 0. */
+export extern int sem_init(sem_t *s, int shared, unsigned value)
+{
+    if (shared)
+        return failed(ENOSYS);
+    if (value > SEM_VALUE_MAX)
+        return failed(EINVAL);
+    s->state = value;
+    return 0;
+}
+
+export extern int sem_destroy(sem_t *s)
+{
+    return 0;
+}
+
+export extern int sem_trywait(sem_t *s)
+{
+    unsigned long state = atomic_load(&s->state);
+
+    while ((unsigned)state > 0)
+        if (atomic_compare_exchange_weak(&s->state, &state, state - 1))
+            return 0;
+    return failed(EAGAIN);
+}
+
+/* Wait until the time `end` of CLOCK_REALTIME at most, with ETIMEDOUT.  A
+ * signal that is handled ends this too, with EINTR. */
+export extern int sem_timedwait(sem_t *s, const struct timespec *end)
+{
+    unsigned long state = atomic_load(&s->state);
+    int why;
+
+    while ((unsigned)state > 0)
+        if (atomic_compare_exchange_weak(&s->state, &state, state - 1))
+            return 0;
+    atomic_fetch_add(&s->state, WAITING);
+    for (;;)
+    {
+        state = atomic_load(&s->state);
+        while ((unsigned)state > 0)
+            if (atomic_compare_exchange_weak(&s->state, &state,
+                                             state - 1 - WAITING))
+                return 0;
+        why = sleep_on((int *)&s->state, 0, end);
+        if (why == EINTR || why == ETIMEDOUT || why == EINVAL)
+        {
+            atomic_fetch_sub(&s->state, WAITING);
+            return failed(why);
+        }
+    }
+}
+
+export extern int sem_wait(sem_t *s)
+{
+    return sem_timedwait(s, NULL);
+}
+
+export extern int sem_post(sem_t *s)
+{
+    unsigned long state = atomic_load(&s->state);
+
+    do
+    {
+        if ((unsigned)state == SEM_VALUE_MAX)
+            return failed(EOVERFLOW);
+    } while (!atomic_compare_exchange_weak(&s->state, &state, state + 1));
+    if (state >= WAITING)
+        wake((int *)&s->state, 1);
+    return 0;
+}
+
+export extern int sem_getvalue(sem_t *s, int *value)
+{
+    *value = (int)atomic_load(&s->state);
+    return 0;
+}

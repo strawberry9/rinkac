@@ -1,0 +1,43 @@
+// How often does each word occur?  A map, and an array that grows.
+import std;
+
+int by_count(const void *a, const void *b)
+{
+    const MapItem *x = *(MapItem *const *)a, *y = *(MapItem *const *)b;
+
+    int more = *(const int *)y->value - *(const int *)x->value;
+
+    return more ? more : slice_compare(x->key, y->key);
+}
+
+int main(void)
+{
+    Text input = { NULL };
+    Map counts = { 0 };
+    MapItem **order = NULL;
+    size_t n = 0;
+    const char[] rest, word;
+
+    if (!read_all(stdin, &input))
+        return 1;
+    rest = text_slice(&input);
+    while (next_word(&rest, &word))
+    {
+        int *count = map_add(&counts, word, sizeof *count);
+
+        ++*count;
+    }
+    for (MapItem *i = map_first(&counts); i; i = map_next(i))
+    {
+        order = grow(order, n, sizeof order[0]);
+        order[n++] = i;
+    }
+    qsort(order, n, sizeof order[0], by_count);
+    for (size_t i = 0; i < n && i < 4; i++)
+        printf("%v %v\n", *(const int *)order[i]->value, order[i]->key);
+    printf("%v different words\n", counts.count);
+    free(order);
+    map_free(&counts);
+    text_free(&input);
+    return 0;
+}

@@ -1,0 +1,92 @@
+/* Shapes
+ *
+ * Shows: data that describes itself.  The anonymous union keeps only what its
+ * kind of shape needs; initializers name the members they set; and %v prints
+ * a value of any type, an enumeration by name, a floating number with just
+ * the digits it needs.  A switch over an enumeration has to handle all of
+ * it. */
+import std;
+
+typedef enum { CIRCLE, RECTANGLE, TRIANGLE } Kind;
+
+typedef struct
+{
+    Kind kind;
+    union
+    {
+        double radius;
+        struct { double width, height; };
+        double side[3];
+    };
+} Shape;
+
+const double PI = 3.141592653589793;
+
+double area(const Shape *s)
+{
+    double half;
+
+    switch (s->kind)
+    {
+    case CIRCLE:
+        return PI * s->radius * s->radius;
+    case RECTANGLE:
+        return s->width * s->height;
+    case TRIANGLE:
+        half = perimeter(s) / 2;      /* Heron's formula */
+        return sqrt(half * (half - s->side[0]) * (half - s->side[1])
+                    * (half - s->side[2]));
+    }
+    return 0;
+}
+
+/* The order of declarations does not matter: area calls this already. */
+double perimeter(const Shape *s)
+{
+    switch (s->kind)
+    {
+    case CIRCLE:
+        return 2 * PI * s->radius;
+    case RECTANGLE:
+        return 2 * (s->width + s->height);
+    case TRIANGLE:
+        return s->side[0] + s->side[1] + s->side[2];
+    }
+    return 0;
+}
+
+void describe(const Shape *s)
+{
+    printf("%-10v area %-21v perimeter %v\n", s->kind, area(s),
+           perimeter(s));
+}
+
+Shape scaled(Shape s, double factor)
+{
+    for (int i = 0; i < 3; i++)
+        s.side[i] *= factor;          /* s is a copy */
+    return s;
+}
+
+void main(void)
+{
+    Shape shapes[] = {
+        { .kind = CIRCLE, .radius = 1 },
+        { .kind = RECTANGLE, .width = 2.5, .height = 4 },
+        { .kind = TRIANGLE, .side = { 3, 4, 5 } }
+    };
+    const size_t count = len(shapes);
+    double total = 0;
+
+    for (size_t i = 0; i < count; i++)
+    {
+        describe(&shapes[i]);
+        total += area(&shapes[i]);
+    }
+    printf("%v shapes, total area %v, or %.2f\n\n", count, total, total);
+
+    /* a value without a name, and one that a function returns */
+    describe(&(Shape){ .kind = RECTANGLE, .width = 0.1, .height = 0.2 });
+    Shape large = scaled(shapes[2], 10);
+    describe(&large);
+}

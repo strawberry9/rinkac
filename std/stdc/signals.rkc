@@ -1,0 +1,65 @@
+/* std::stdc::signals - handling signals */
+import std;
+import std::runtime::sys;
+
+export typedef int sig_atomic_t;
+
+export const int SIGINT = 2, SIGILL = 4, SIGABRT = 6, SIGFPE = 8,
+    SIGSEGV = 11, SIGTERM = 15;
+
+export void (*const SIG_DFL)(int) = (void (*)(int))0;
+export void (*const SIG_IGN)(int) = (void (*)(int))1;
+export void (*const SIG_ERR)(int) = (void (*)(int))-1;
+
+struct action
+{
+    void (*handler)(int);
+    unsigned long flags;
+    void (*restorer)(void);
+    unsigned long mask;
+};
+
+extern void __sigreturn(void);        /* asm/sigreturn.s */
+
+/* The handlers of std::runtime::faults are known by the signals that they let
+ * wait, 63 and 64, which nobody else would ask for. */
+const unsigned long OF_FAULTS = (unsigned long)3 << 62;
+
+/* Change how the signal is handled, if `new` is not NULL.  *old is how it was;
+ * but what std::runtime::faults set up, which says where the program is and
+ * lets the signal end it, is the default for a program. */
+int set_action(int sig, struct action *new, struct action *old)
+{
+    if (new)
+    {
+        new->flags |= 0x04000000;     /* SA_RESTORER */
+        new->restorer = __sigreturn;
+    }
+    if (sysret(sys4(SYS_SIGACTION, sig, (long)new, (long)old, 8)) < 0)
+        return -1;
+    if (old->mask == OF_FAULTS)
+        memset(old, 0, sizeof *old);
+    old->flags &= ~(unsigned long)0x04000000;
+    return 0;
+}
+
+export extern void (*signal(int sig, void (*handler)(int)))(int)
+{
+    struct action new, old;
+
+    new.handler = handler;
+    new.flags = 0x10000000;           /* SA_RESTART */
+    new.mask = 0;
+    if (handler == SIG_ERR)
+    {
+        errno = EINVAL;
+        return SIG_ERR;
+    }
+    return set_action(sig, &new, &old) < 0 ? SIG_ERR : old.handler;
+}
+
+export extern int raise(int sig)
+{
+    return (int)sysret(sys3(SYS_TGKILL, sys0(SYS_GETPID),
+                              sys0(SYS_GETTID), sig));
+}

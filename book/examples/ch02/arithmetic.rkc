@@ -1,0 +1,15 @@
+// The arithmetic operators, and the order in which they are applied.
+import std;
+
+int main(void)
+{
+    int minutes = 135;
+    int hours = minutes / 60;
+    int rest = minutes % 60;
+
+    printf("%v minutes are %v h %v min\n", minutes, hours, rest);
+    printf("2 + 3 * 4 = %v\n", 2 + 3 * 4);
+    printf("(2 + 3) * 4 = %v\n", (2 + 3) * 4);
+    printf("20 / 3 * 3 + 20 %% 3 = %v\n", 20 / 3 * 3 + 20 % 3);
+    return 0;
+}

@@ -1,0 +1,43 @@
+/* std::runtime::bounds - an index outside of its array
+ *
+ * The compiler calls this, also in programs that are linked with glibc, so
+ * nothing here may need more of std than what C has too. */
+import std;
+
+/* The message says where in the program it is: for the list of the calls
+ * that abort prints. */
+export bool __place_shown;
+
+export noreturn void index_error(const char *file, int line, long index, long n)
+{
+    fprintf(stderr, "%s:%v: index %v is outside of the array, which has %v "
+            "element%s\n", file, line, index, n, n == 1 ? "" : "s");
+    __place_shown = true;
+    abort();
+}
+
+export noreturn void slice_error(const char *file, int line, long index, long n)
+{
+    fprintf(stderr, "%s:%v: index %v is outside of the slice, which has %v "
+            "element%s\n", file, line, index, n, n == 1 ? "" : "s");
+    __place_shown = true;
+    abort();
+}
+
+/* The part from..to of n elements, or of what a pointer points to if n is
+ * negative. */
+export noreturn void part_error(const char *file, int line, long from, long to,
+                              long n)
+{
+    if (from >= 0 && to < from)
+        fprintf(stderr, "%s:%v: the part %v..%v ends before it begins\n",
+                file, line, from, to);
+    else if (n < 0)
+        fprintf(stderr, "%s:%v: the part %v..%v begins before the first "
+                "element\n", file, line, from, to);
+    else
+        fprintf(stderr, "%s:%v: the part %v..%v is outside of what has %v "
+                "element%s\n", file, line, from, to, n, n == 1 ? "" : "s");
+    __place_shown = true;
+    abort();
+}

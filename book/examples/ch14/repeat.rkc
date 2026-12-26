@@ -1,0 +1,19 @@
+// repeat COUNT WORD...: prints the words COUNT times.
+import std;
+
+int main(int argc, char **argv)
+{
+    int times = 0;
+
+    if (argc < 3 || !parse_int(string_slice(argv[1]), &times) || times < 0)
+    {
+        fprintf(stderr, "usage: repeat COUNT WORD...\n");
+        return 2;
+    }
+    for (int round = 0; round < times; round++)
+    {
+        for (int i = 2; i < argc; i++)
+            printf("%s%s", argv[i], i < argc - 1 ? " " : "\n");
+    }
+    return 0;
+}

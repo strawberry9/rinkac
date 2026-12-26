@@ -1,0 +1,416 @@
+/* The house style.  The author's line breaks stay, except that
+ *
+ * - a function's body, and any other block, structure or module that takes
+ *   more than one line, has its braces on lines of their own, and an `else`
+ *   begins a line after such a brace;
+ * - each statement of such a block begins a line, except after a label;
+ * - there is at most one blank line, and none after or before a brace.
+ */
+import std;
+import tokens;
+import shape;
+import spacing;
+
+typedef struct
+{
+    int first, end;                   /* its tokens */
+    bool blank;                       /* a blank line comes before it */
+    int indent;
+    Text code;                        /* without the last comment */
+    int comment;                      /* the comment after the code, or -1 */
+    int width;                        /* of the code */
+} Line;
+
+Source *source;
+Token *tokens;
+Line *lines;
+int line_count, line_room;
+
+void append_spaces(Text *t, int n)
+{
+    while (n-- > 0)
+        text_putc(t, ' ');
+}
+
+/* ---- line breaks ---- */
+
+bool begins_line(int i)
+{
+    return i == 0 || tokens[i].breaks > 0 || tokens[i].kind == END;
+}
+
+/* A comment behind code, at the end of its line? */
+bool is_trailing(int i)
+{
+    return tokens[i].kind == COMMENT && !begins_line(i) && begins_line(i + 1);
+}
+
+/* `if (x) { // why`: the comment stays with the code when the brace moves to
+ * the next line, so it changes places with it.  Returns whether any did. */
+bool move_comments(void)
+{
+    bool moved = false;
+
+    for (int i = 1; i + 1 < source->count; i++)
+    {
+        int last = i;                 /* the comment comes after it */
+        Token comment;
+
+        if (tokens[i].role == PLAIN || tokens[i].id != '{' || begins_line(i))
+            continue;
+        if (tokens[i].role == BODY && !is_trailing(i + 1))
+        {
+            /* a body on one line, and the comment behind that */
+            last = tokens[i].match;
+            for (int k = i + 1; k <= last; k++)
+                if (tokens[k].breaks || tokens[k].kind == COMMENT)
+                    last = i;
+        }
+        if (!is_trailing(last + 1) || tokens[i - 1].kind == COMMENT)
+            continue;
+        comment = tokens[last + 1];
+        memmove(&tokens[i + 1], &tokens[i], (last + 1 - i) * sizeof(Token));
+        tokens[i] = comment;
+        tokens[i + 1].breaks = 1;
+        moved = true;
+    }
+    return moved;
+}
+
+void break_before(int i)
+{
+    if (!begins_line(i))
+        tokens[i].breaks = 1;
+}
+
+/* Break the line after token i, or after the comment that follows it. */
+void break_after(int i)
+{
+    if (tokens[i + 1].kind != END && !is_trailing(i + 1))
+        break_before(i + 1);
+}
+
+/* The breaks around the brace that closes at i, and before its partner. */
+void break_braces(int i)
+{
+    Token *close = &tokens[i];
+    int open = close->match, next = after(source, i);
+    bool several = close->role == BODY;
+
+    for (int k = open + 1; k <= i; k++)
+        several |= begins_line(k);
+    if (!several)
+        return;
+    tokens[open].open = close->open = true;
+    if (open > 0)
+        break_before(open);
+    if (!tokens[open].alone)
+        tokens[open].breaks = open > 0;
+    if (open > 0 && tokens[open - 1].id == ELSE)
+        break_before(open - 1);
+    break_after(open);
+    break_before(i);
+    if (close->role == BODY || tokens[next].id == ELSE)
+        break_after(i);
+    if (tokens[next].id == WHILE && !tokens[next].alone && next == i + 1)
+        tokens[next].breaks = 0;      /* do ... while */
+}
+
+/* Statements of blocks that are open begin lines. */
+void break_statements(void)
+{
+    bool after_label = false, only_comments = true;
+
+    for (int i = 0; tokens[i].kind != END; i++)
+    {
+        Token *t = &tokens[i];
+
+        if (begins_line(i))
+        {
+            after_label = false;
+            only_comments = true;
+        }
+        else if (t->alone && !after_label && !only_comments
+                 && (t->outer < 0 || tokens[t->outer].open))
+        {
+            break_before(i);
+        }
+        after_label |= t->label && t->start;
+        only_comments &= t->kind == COMMENT;
+    }
+}
+
+/* ---- indentation ---- */
+
+void add_line(int first, int end)
+{
+    Line *l;
+
+    if (line_count == line_room)
+    {
+        line_room = line_room * 2 + 256;
+        lines = resize(lines, line_room * sizeof(Line));
+    }
+    l = &lines[line_count];
+    memset(l, 0, sizeof *l);
+    l->first = first;
+    l->end = end;
+    l->comment = end - first > 1 && tokens[end - 1].kind == COMMENT ? end - 1
+        : -1;
+    for (int i = first; i < end; i++)
+        tokens[i].row = line_count;
+    tokens[first].first = true;
+    line_count++;
+}
+
+/* The indentation of token i, the first on its line and inside a statement:
+ * where it was, compared to what comes before it. */
+int continued(int i)
+{
+    Token *t = &tokens[i];
+    int opening = t->match >= 0 && t->match < i ? t->match : t->outer;
+    int previous = before(source, i), start = i, from, by;
+    Line *l;
+
+    if (opening >= 0 && tokens[opening].id == '{'
+        && (tokens[opening].role == PLAIN || tokens[opening].role == NAMES))
+    {
+        /* the elements of a list, and the brace after them */
+        l = &lines[tokens[opening].row];
+        from = after(source, opening);
+        if (tokens[from].first || from == i)
+        {
+            if (opening == t->match)
+                return l->indent;
+            if (previous == opening || tokens[previous].id == ',')
+                return l->indent + 4;
+        }
+        else if (tokens[previous].id == ',')
+        {
+            return tokens[from].at;
+        }
+    }
+    if (previous < 0)
+        return 0;
+    /* below something in the line before? */
+    l = &lines[tokens[previous].row];
+    for (int k = l->first; k <= previous; k++)
+        if (tokens[k].column == t->column && tokens[k].kind != COMMENT
+            && (k > l->first || !tokens[k].start))
+            return tokens[k].at;
+    while (start > 0 && !tokens[start].start)
+        start--;
+    l = &lines[tokens[start].row];
+    if (t->id == '{' && tokens[previous].id == '=')
+        return l->indent;
+    from = tokens[l->first].column;
+    by = t->column - from;
+    return l->indent + (by > 0 ? by : 4);
+}
+
+/* The indentation of a line of comments, by the code that follows it. */
+int beside(int comment)
+{
+    int next = after(source, comment);
+    const Token *t = &tokens[next];
+    bool deeper = t->column < tokens[comment].column;
+    Token saved;
+    int indent;
+
+    if (t->kind == END)
+        return 0;
+    if (t->start)
+        return 4 * (t->level + ((t->id == '}' && t->match < comment)
+                                || (t->label && deeper)));
+    /* as if the comment were an element of what it is in */
+    saved = tokens[comment];
+    tokens[comment].match = -1;
+    tokens[comment].column = t->column;
+    indent = continued(comment);
+    if (t->match >= 0 && t->match < comment)
+        indent = lines[tokens[t->match].row].indent + 4;
+    tokens[comment] = saved;
+    return indent;
+}
+
+/* ---- lines ---- */
+
+/* Append a comment that begins at column `at`, with its other lines. */
+void append_comment(Text *text, int i, int at)
+{
+    const char *p = tokens[i].text, *end = p + tokens[i].size, *line, *stop;
+    int by = at - tokens[i].column;
+
+    while (p < end)
+    {
+        line = memchr(p, '\n', end - p);
+        line = line ? line : end;
+        for (stop = line; stop > p && isspace(stop[-1]);)
+            stop--;
+        text_write(text, p[0..stop - p]);
+        if (line == end)
+            return;
+        text_putc(text, '\n');
+        for (p = line + 1; p < end && isspace(*p) && *p != '\n'; p++) {}
+        if (p < end && *p != '\n')
+            append_spaces(text, columns(line + 1, p, 0) + by);
+    }
+}
+
+/* The column behind the text, whose first *seen bytes end at column.  All
+ * of it is seen after that. */
+int width_from(const Text *text, size_t *seen, int column)
+{
+    const char *p, *line, *end;
+
+    if (!text->bytes)
+        return 0;
+    line = text->bytes + *seen;
+    end = text->bytes + text->size;
+    for (p = line; p < end; p++)
+    {
+        if (*p == '\n')
+        {
+            line = p + 1;
+            column = 0;
+        }
+    }
+    *seen = text->size;
+    return columns(line, end, column);
+}
+
+void write_line(int n)
+{
+    Line *l = &lines[n];
+    Token *t = &tokens[l->first];
+    int end = l->comment >= 0 ? l->comment : l->end;
+    int code = after(source, l->first - 1);
+    int width = 0;
+    size_t seen = 0;
+
+    if (t->kind == COMMENT && n > 0 && lines[n - 1].comment >= 0
+        && l->end == l->first + 1 && t->breaks == 1
+        && t->column == tokens[lines[n - 1].comment].column)
+    {
+        l->comment = l->first;        /* it continues the one above */
+        return;
+    }
+    if (code >= l->end || tokens[code].kind == END)
+        l->indent = beside(l->first);
+    else if (tokens[code].start)
+        l->indent = 4 * tokens[code].level;
+    else
+        l->indent = continued(l->first);
+    append_spaces(&l->code, l->indent);
+    for (int i = l->first; i < end; i++)
+    {
+        if (i > l->first && has_space(i - 1, i))
+            text_putc(&l->code, ' ');
+        width = width_from(&l->code, &seen, width);
+        tokens[i].at = width;
+        if (tokens[i].kind == COMMENT)
+            append_comment(&l->code, i, tokens[i].at);
+        else
+            text_write(&l->code, tokens[i].text[0..tokens[i].size]);
+    }
+    l->width = width_from(&l->code, &seen, width);
+}
+
+/* The comments behind lines n and following that share a column keep it, or
+ * move to the right together.  Returns the line after them. */
+int place_comments(int n)
+{
+    int column = tokens[lines[n].comment].column, widest = 0, end;
+
+    for (end = n; end < line_count && lines[end].comment >= 0
+         && tokens[lines[end].comment].column == column; end++)
+        widest = lines[end].width > widest ? lines[end].width : widest;
+    if (widest >= column)
+        column = end - n == 1 ? widest + 1 : (widest + 4) / 4 * 4;
+    for (; n < end; n++)
+    {
+        append_spaces(&lines[n].code, column - lines[n].width);
+        append_comment(&lines[n].code, lines[n].comment, column);
+    }
+    return end;
+}
+
+/* May a blank line stand between lines n - 1 and n? */
+bool blank_allowed(int n)
+{
+    int last = lines[n - 1].end - 1, first = lines[n].first;
+
+    if (lines[n - 1].comment == last && lines[n - 1].first < last)
+        last = before(source, last);
+    if (last >= 0 && tokens[last].id == '{' && tokens[last].open)
+        return false;
+    if (tokens[first].id == '{' && tokens[first].open && !tokens[first].alone)
+        return false;
+    return tokens[first].id != ELSE
+        && !(tokens[first].id == '}' && tokens[first].open);
+}
+
+/* Read text and its shape again after tokens changed places. */
+void find_shape_again(void)
+{
+    for (int i = 0; i < source->count; i++)
+    {
+        Token *t = &tokens[i];
+
+        t->match = t->outer = -1;
+        t->role = PLAIN;
+        t->level = 0;
+        t->start = t->alone = t->label = t->control = false;
+    }
+    find_shape(source);
+}
+
+/* The text of s, whose shape is known, in the house style. */
+export Text lay_out(Source *s)
+{
+    Text result = { NULL };
+    int first = 0;
+
+    source = s;
+    tokens = s->tokens;
+    line_count = 0;
+    if (move_comments())
+        find_shape_again();
+    for (int i = 0; i < s->count; i++)
+        if (tokens[i].id == '}' && tokens[i].role != PLAIN)
+            break_braces(i);
+    break_statements();
+    read_types(s);
+    for (int i = 1; i < s->count; i++)
+    {
+        if (begins_line(i) || tokens[i].kind == END)
+        {
+            add_line(first, i);
+            first = i;
+        }
+    }
+    for (int n = 0; n < line_count; n++)
+        write_line(n);
+    for (int n = 0; n < line_count;)
+        n = lines[n].comment >= 0 ? place_comments(n) : n + 1;
+    if (s->mark)
+        text_write(&result, "\357\273\277");
+    text_write(&result, "");
+    for (int n = 0; n < line_count; n++)
+    {
+        const char *p = lines[n].code.bytes, *end;
+
+        if (n > 0 && tokens[lines[n].first].breaks > 1 && blank_allowed(n))
+            text_puts(&result, s->crlf ? "\r\n" : "\n");
+        for (; (end = strchr(p, '\n')) != NULL; p = end + 1)
+        {
+            /* a string that goes on in the next line has its own '\r' */
+            text_write(&result, p[0..end - p - (end > p && end[-1] == '\r')]);
+            text_puts(&result, s->crlf ? "\r\n" : "\n");
+        }
+        text_puts(&result, p);
+        text_puts(&result, s->crlf ? "\r\n" : "\n");
+        free(lines[n].code.bytes);
+    }
+    return result;
+}
